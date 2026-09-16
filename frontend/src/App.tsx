@@ -5,6 +5,7 @@ import Outline from './components/Outline'
 import type { CodePaneApi } from './components/CodePane'
 import ExplainPanel from './components/ExplainPanel'
 import ChatDrawer from './components/ChatDrawer'
+import TracePanel from './components/TracePanel'
 import QuickOpen, { QuickOpenMode } from './components/QuickOpen'
 import SelectionActions from './components/SelectionActions'
 import { createDeltaBatch } from './deltaBatch'
@@ -17,6 +18,7 @@ import {
   beginJob, cancelJob, failJob, idleJob, idleResource, JobState, loadResource,
   reduceJobEnvelope, rejectResource, resolveResource, ResourceState,
 } from './state'
+import { readStored, writeStored } from './storage'
 import {
   Evidence, ExplainMode, ExplainTarget, FileInfo, Health, IndexStatus, LineRange, ProjectSession,
   ScopeMode, SegState, Structure,
@@ -24,7 +26,7 @@ import {
 
 type ForceArg = 'none' | 'all' | string[]
 type ExplainStatus = 'idle' | 'streaming' | 'done' | 'cancelled' | 'error'
-type WorkspaceMode = 'code' | 'split' | 'explain'
+type WorkspaceMode = 'code' | 'split' | 'explain' | 'briefing'
 
 const MODE_KEY = 'cr_explain_mode'
 const SCOPE_KEY = 'cr_scope_mode'
@@ -32,15 +34,16 @@ const SIDEBAR_KEY = 'cr_sidebar_collapsed'
 const WORKSPACE_MODE_KEY = 'cr_workspace_mode'
 const PANEL_RATIO_KEY = 'cr_panel_ratio'
 const CodePane = lazy(() => import('./components/CodePane'))
+const BriefingPanel = lazy(() => import('./components/BriefingPanel'))
 
 function storedPanelRatio(): number {
-  const value = Number(localStorage.getItem(PANEL_RATIO_KEY))
+  const value = Number(readStored(PANEL_RATIO_KEY))
   return Number.isFinite(value) ? Math.min(0.6, Math.max(0.25, value)) : 0.42
 }
 
 function storedWorkspaceMode(): WorkspaceMode {
-  const value = localStorage.getItem(WORKSPACE_MODE_KEY)
-  return value === 'code' || value === 'explain' ? value : 'split'
+  const value = readStored(WORKSPACE_MODE_KEY)
+  return value === 'code' || value === 'explain' || value === 'briefing' ? value : 'split'
 }
 
 function messageOf(error: unknown): string {
@@ -115,8 +118,9 @@ export default function App() {
   const [activeSeg, setActiveSeg] = useState<string | null>(null)
   const [selection, setSelection] = useState<LineRange | null>(null)
   const [chatOpen, setChatOpen] = useState(false)
+  const [traceOpen, setTraceOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(
-    () => localStorage.getItem(SIDEBAR_KEY) === 'true')
+    () => readStored(SIDEBAR_KEY) === 'true')
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(storedWorkspaceMode)
   const [panelRatio, setPanelRatio] = useState(storedPanelRatio)
   const [toast, setToast] = useState('')
@@ -129,9 +133,9 @@ export default function App() {
   }>({ open: false, mode: 'file' })
 
   const [explainMode, setExplainMode] = useState<ExplainMode>(
-    () => (localStorage.getItem(MODE_KEY) === 'detailed' ? 'detailed' : 'simple'))
+    () => (readStored(MODE_KEY) === 'detailed' ? 'detailed' : 'simple'))
   const [scopeMode, setScopeMode] = useState<ScopeMode>(
-    () => (localStorage.getItem(SCOPE_KEY) === 'manual' ? 'manual' : 'auto'))
+    () => (readStored(SCOPE_KEY) === 'manual' ? 'manual' : 'auto'))
 
   const explainAbortRef = useRef<AbortController | null>(null)
   const explainRequestKeyRef = useRef(0)
@@ -163,11 +167,9 @@ export default function App() {
   const ready = !!health?.llama.ready
 
   useEffect(() => {
-    try {
-      localStorage.setItem(SIDEBAR_KEY, String(sidebarCollapsed))
-      localStorage.setItem(WORKSPACE_MODE_KEY, workspaceMode)
-      localStorage.setItem(PANEL_RATIO_KEY, String(panelRatio))
-    } catch { /* 布局偏好不是关键数据，存储失败时继续使用当前会话状态。 */ }
+    writeStored(SIDEBAR_KEY, String(sidebarCollapsed))
+    writeStored(WORKSPACE_MODE_KEY, workspaceMode)
+    writeStored(PANEL_RATIO_KEY, String(panelRatio))
   }, [sidebarCollapsed, workspaceMode, panelRatio])
 
   useEffect(() => {
@@ -506,7 +508,7 @@ export default function App() {
   const changeExplainMode = useCallback((mode: ExplainMode) => {
     explainModeRef.current = mode
     setExplainMode(mode)
-    localStorage.setItem(MODE_KEY, mode)
+    writeStored(MODE_KEY, mode)
     if (scopeModeRef.current === 'auto' && fileRef.current) {
       startExplain(fileRef.current.relative_path, 'none', undefined, mode)
     }
@@ -516,7 +518,7 @@ export default function App() {
     if (mode === scopeModeRef.current) return
     scopeModeRef.current = mode
     setScopeMode(mode)
-    localStorage.setItem(SCOPE_KEY, mode)
+    writeStored(SCOPE_KEY, mode)
     if (mode === 'manual') cancelExplain('已切换为手动选块')
     else if (fileRef.current) startExplain(fileRef.current.relative_path, 'none')
   }, [cancelExplain, startExplain])
@@ -535,6 +537,7 @@ export default function App() {
     setSelection(null)
     setActiveSeg(null)
     setChatOpen(false)
+    setTraceOpen(false)
     historyRef.current = []
     historyIndexRef.current = -1
     setHistoryVersion(value => value + 1)
@@ -754,6 +757,7 @@ export default function App() {
       code: '已切换到代码专注视图',
       split: '已切换到双栏视图',
       explain: '已切换到解读专注视图',
+      briefing: '已切换到项目简报视图',
     }
     showToast(labels[mode])
   }, [showToast])
@@ -772,9 +776,12 @@ export default function App() {
         event.preventDefault()
         if (window.innerWidth >= 1100) setSidebarCollapsed(value => !value)
         else setSidebarOpen(value => !value)
-      } else if (modifier && event.altKey && ['1', '2', '3'].includes(event.key)) {
+      } else if (modifier && event.altKey && ['1', '2', '3', '4'].includes(event.key)) {
         event.preventDefault()
-        if (fileRef.current) {
+        if (Number(event.key) === 4) {
+          // 简报是项目级视图，不要求先打开文件；窄屏仍使用“代码/解读”页签。
+          if (projectRef.current && window.innerWidth >= 900) changeWorkspaceMode('briefing')
+        } else if (fileRef.current) {
           const modes: WorkspaceMode[] = ['code', 'split', 'explain']
           changeWorkspaceMode(modes[Number(event.key) - 1])
         }
@@ -877,6 +884,14 @@ export default function App() {
             <button className="btn-sm command-button" onClick={() => setQuickOpen({ open: true, mode: 'symbol' })}>
               转到符号 <kbd>Ctrl ⇧ O</kbd>
             </button>
+            {fileInfo && (
+              <button className="btn-sm command-button" onClick={() => {
+                setTraceOpen(true)
+                setChatOpen(false)
+              }}>
+                追踪调用链
+              </button>
+            )}
             <span className="index-status" role="status" aria-live="polite"
               title={indexStatusTitle(project.index_status)}>
               {project.index_status?.state === 'building'
@@ -893,10 +908,11 @@ export default function App() {
               ['code', '代码', 'Ctrl+Alt+1'],
               ['split', '双栏', 'Ctrl+Alt+2'],
               ['explain', '解读', 'Ctrl+Alt+3'],
+              ['briefing', '简报', 'Ctrl+Alt+4'],
             ] as const).map(([mode, label, shortcut]) => (
               <button key={mode} aria-pressed={workspaceMode === mode}
                 className={workspaceMode === mode ? 'active' : ''}
-                disabled={!fileInfo} title={shortcut}
+                disabled={mode === 'briefing' ? !project : !fileInfo} title={shortcut}
                 onClick={() => changeWorkspaceMode(mode)}>{label}</button>
             ))}
           </div>
@@ -966,6 +982,10 @@ export default function App() {
                   setChatOpen(true)
                   showToast('已将选区加入追问上下文')
                 }}
+                onTrace={() => {
+                  setTraceOpen(true)
+                  setChatOpen(false)
+                }}
                 onCopyCode={async () => {
                   const text = codeApi.current?.getSelectedText() ?? ''
                   if (!text) throw new Error('没有可复制的代码')
@@ -982,14 +1002,17 @@ export default function App() {
               <h1>{project ? `从 ${project.name} 开始阅读` : '把陌生代码变成可追溯的解释'}</h1>
               <p className="welcome-lead">
                 {project
-                  ? '项目已就绪。打开一个文件，沿着代码、结构与证据逐层建立理解。'
+                  ? '项目已就绪。直接描述问题或粘贴报错，自动追踪相关代码；也可以打开文件逐段阅读。'
                   : 'CodeReader 在本机连接源代码、结构大纲与中文解读，让每个结论都能回到具体行。'}
               </p>
               <div className="welcome-actions">
                 {project ? (
-                  <button className="btn-primary" onClick={() => setQuickOpen({ open: true, mode: 'file' })}>
-                    快速打开文件 <kbd>Ctrl P</kbd>
-                  </button>
+                  <>
+                    <button className="btn-primary" onClick={() => setChatOpen(true)}>开始项目诊断</button>
+                    <button className="btn-ghost" onClick={() => setQuickOpen({ open: true, mode: 'file' })}>
+                      打开文件 <kbd>Ctrl P</kbd>
+                    </button>
+                  </>
                 ) : (
                   <button className="btn-primary"
                     onClick={() => document.querySelector<HTMLInputElement>('#project-path-input')?.focus()}>
@@ -1007,6 +1030,18 @@ export default function App() {
             </div>
           )}
         </section>
+
+        {workspaceMode === 'briefing' && project && (
+          <section className="briefing-area" aria-label="项目简报">
+            <Suspense fallback={<div className="pane-loading" role="status">正在加载项目简报…</div>}>
+              <BriefingPanel
+                projectId={project.project_id}
+                projectName={project.name}
+                onOpenEvidence={evidence => { void openEvidence(evidence) }}
+              />
+            </Suspense>
+          </section>
+        )}
 
         {viewport !== 'narrow' && fileInfo && workspaceMode === 'split' && (
           <div className="divider" onMouseDown={onDragDivider} role="separator" tabIndex={0}
@@ -1070,6 +1105,16 @@ export default function App() {
         sessionKey={project?.project_id ?? ''}
         selection={selection}
         ready={ready}
+        onOpenEvidence={evidence => { void openEvidence(evidence) }}
+      />
+
+      <TracePanel
+        open={traceOpen && !!project && !!fileInfo}
+        projectId={project?.project_id ?? ''}
+        projectName={project?.name ?? ''}
+        relativePath={fileInfo?.relative_path ?? ''}
+        anchorLine={selection ? Math.min(selection.start, selection.end) : cursorRef.current.line}
+        onClose={() => setTraceOpen(false)}
         onOpenEvidence={evidence => { void openEvidence(evidence) }}
       />
 

@@ -109,4 +109,5 @@ jobs:
             $env:RELEASE_CHECKSUM `
             --verify-tag `
             --generate-notes `
+            --notes-file "docs/releases/$env:GITHUB_REF_NAME.md" `
             --title "CodeReader $env:GITHUB_REF_NAME"

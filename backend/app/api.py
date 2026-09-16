@@ -19,7 +19,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import cache, explainer, llama_launcher, llm, model_settings, segmenter
+from . import briefing, cache, explainer, llama_launcher, llm, model_settings, segmenter, tracer
 from .citations import CitationFilter, EvidenceCatalog
 from .config import (
     APP_VERSION,
@@ -33,17 +33,20 @@ from .config import (
 from .context_broker import ContextBroker
 from .context_packer import ContextPacker
 from .conversation import ConversationStore
+from .diagnosis import DIAGNOSIS_INSTRUCTIONS, diagnostic_context
 from .diagnostics import diagnostics
 from .exploration import TOOL_SCHEMA_VERSION, ExplorationRequest, ReadOnlyExplorer
 from .projects import registry as project_registry
 from .research_agent import ResearchAgent
 from .schemas import (
+    BriefingGenerateRequest,
     ChatRequest,
     ExplainRequest,
     ProjectOpenRequest,
     ProjectOpenResponse,
     StreamSequence,
     StreamType,
+    TraceRequest,
 )
 
 router = APIRouter()
@@ -385,7 +388,8 @@ async def _pack_evidence(items: List[Any], base_messages: List[Dict[str, str]],
     )
     output_reserve = int(output_tokens) + thinking_reserve
     # This is a category ceiling inside the same ledger, not a second context budget.
-    safe_context = min(safe_context, int(base_tokens) + output_reserve + 6500)
+    evidence_budget = int(agent_cfg.get("evidence_tokens", 6500))
+    safe_context = min(safe_context, int(base_tokens) + output_reserve + evidence_budget)
     packer = ContextPacker(
         token_counter=lambda text: max(1, len(text) // 3),
         context_window_tokens=safe_context,
@@ -442,11 +446,13 @@ SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 
 @router.get("/health")
 async def health() -> Dict[str, Any]:
-    ready = await llm.health_check()
+    # ready 必须包含 API key 校验：残留的异实例 llama-server 也能通过
+    # 无鉴权的 /health，却会让所有推理请求 401。
+    ready = await llm.ready_for_generation()
     st = llama_launcher.status()
     if ready and st["phase"] not in ("ready", "external"):
         st["phase"] = "ready"
-    if not ready and st["phase"] not in ("starting", "external"):
+    if not await llm.health_check() and st["phase"] not in ("starting", "external"):
         # 被动自愈：UI 轮询发现服务掉线时自动尝试拉起（内部有锁与冷却保护）
         llama_launcher.schedule_ensure_running()
         st = llama_launcher.status()
@@ -505,7 +511,7 @@ async def get_model_settings() -> Dict[str, Any]:
 @router.post("/model-settings/recommend")
 async def recommend_model_settings() -> Dict[str, Any]:
     """Ask the already-running model to recommend settings without applying them."""
-    if not await llm.health_check():
+    if not await llm.ready_for_generation():
         raise HTTPException(status_code=409, detail={
             "code": "model_not_ready",
             "message": "模型就绪后才能生成参数建议",
@@ -878,7 +884,7 @@ async def switch_model(body: SwitchBody) -> Dict[str, Any]:
         }) from exc
     if target.suffix.lower() != ".gguf" or not target.is_file():
         raise HTTPException(status_code=404, detail=f"模型文件不存在：{body.name}")
-    if body.name == model_id() and await llm.health_check():
+    if body.name == model_id() and await llm.ready_for_generation():
         return {"ok": True, "model": body.name, "already_active": True}
 
     def _upd(raw: Dict[str, Any]) -> None:
@@ -996,7 +1002,7 @@ async def explain(request: Request, body: ExplainRequest) -> StreamingResponse:
                 } for s in segments],
                 }})
 
-            if not await llm.health_check():
+            if not await llm.ready_for_generation():
                 yield stream_sse(sequence, "status", {
                     "state": "starting_model",
                     "message": "模型服务未就绪，正在自动启动（约需几十秒）…"})
@@ -1251,13 +1257,20 @@ async def explain(request: Request, body: ExplainRequest) -> StreamingResponse:
 
 @router.post("/chat")
 async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
-    resolved = _project_file(body.project_id, body.relative_path)
-    p = resolved.path
-    relative_path = resolved.relative_path
-    text, _, _ = read_text_smart(p)
-    language = segmenter.language_for(p.suffix)
+    project_scope = project_registry.get(body.project_id)
+    relative_path = ""
+    p = project_scope.root
+    text, language = "", "text"
+    if body.relative_path:
+        resolved = _project_file(body.project_id, body.relative_path)
+        p = resolved.path
+        relative_path = resolved.relative_path
+        text, _, _ = read_text_smart(p)
+        language = segmenter.language_for(p.suffix)
+    elif body.selection is not None:
+        raise HTTPException(status_code=422, detail="选区必须指定文件")
     cfg = get_config()["explain"]
-    sequence = StreamSequence(scope_id=relative_path)
+    sequence = StreamSequence(scope_id=relative_path or "chat")
     selection_range = None
     selection_lines = None
     if body.selection is not None:
@@ -1275,7 +1288,7 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
         trace_id = _diagnostic_id()
         conversation = None
         try:
-            if not await llm.health_check():
+            if not await llm.ready_for_generation():
                 yield stream_sse(sequence, "status", {
                     "state": "starting_model",
                     "message": "模型服务未就绪，正在自动启动，请稍候…"})
@@ -1328,6 +1341,10 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
                     body.question, relative_path, selection_lines, conversation.anchors),
             )
             warnings = list(context.warnings)
+            if body.mode == "debug":
+                context = await asyncio.get_running_loop().run_in_executor(
+                    None, diagnostic_context, broker, context, body.question)
+                warnings = list(context.warnings)
             fresh_history: List[Dict[str, Any]] = []
             stale_history_count = 0
             for message in prior_history:
@@ -1393,7 +1410,8 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
                     },
                 )
                 outcome = await ResearchAgent(explorer, settings.agent).run(
-                    body.question, evidence, context.repository_map)
+                    body.question, evidence, context.repository_map,
+                    diagnostic=body.mode == "debug")
                 evidence = outcome.evidence
                 steps_used = outcome.steps_used
                 tool_calls_used = outcome.tool_calls_used
@@ -1454,6 +1472,8 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
             checkpoint = conversation.checkpoint
             generation_history = [] if context.direct_target else prior_history
             navigation_context = _join_context(
+                DIAGNOSIS_INSTRUCTIONS if body.mode == "debug" else "",
+                context.repository_map,
                 ("## 会话 checkpoint\n" + checkpoint) if checkpoint else "",
                 target_note,
                 coverage_note,
@@ -1484,6 +1504,7 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
             if base_tokens + output_reserve >= hard_limit:
                 warnings.append("上下文较小，已移除较旧的会话 checkpoint")
                 navigation_context = _join_context(
+                    DIAGNOSIS_INSTRUCTIONS if body.mode == "debug" else "",
                     target_note,
                     coverage_note,
                 )
@@ -1540,7 +1561,7 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
             deterministic_items: List[Dict[str, Any]] = []
             deterministic_answer = ""
             deterministic_message = ""
-            if stop_reason == "unresolved_ambiguous":
+            if stop_reason == "unresolved_ambiguous" and body.mode != "debug":
                 deterministic_items = catalog.add([
                     item.to_dict() for item in evidence
                     if item.metadata.get("resolution") == "ambiguous_candidate"
@@ -1653,6 +1674,158 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
                 "details": {"diagnostic_id": diagnostic_id, "trace_id": trace_id}})
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+# ---------- 项目简报与链路追踪 ----------
+
+@router.get("/projects/{project_id}/briefing")
+async def project_briefing(project_id: str) -> Dict[str, Any]:
+    """Deterministic skeleton plus whatever summaries are cached; instant."""
+    project = project_registry.get(project_id)
+    index = _get_code_index()
+    await asyncio.get_running_loop().run_in_executor(
+        None, _index_project_sync, project)
+    snapshot = index.briefing_snapshot(project.root)
+    skeleton = briefing.build_skeleton(
+        snapshot, int(get_settings().briefing.top_files))
+    return briefing.load_cached_briefing(snapshot, skeleton)
+
+
+@router.post("/projects/{project_id}/briefing/generate")
+async def generate_project_briefing(
+    request: Request, project_id: str, body: BriefingGenerateRequest,
+) -> StreamingResponse:
+    project = project_registry.get(project_id)
+    index = _get_code_index()
+    await asyncio.get_running_loop().run_in_executor(
+        None, _index_project_sync, project)
+    sequence = StreamSequence(scope_id="briefing")
+
+    async def gen():
+        try:
+            model_ready = await llm.ready_for_generation()
+            if not model_ready:
+                yield stream_sse(sequence, "status", {
+                    "state": "starting_model",
+                    "message": "模型服务未就绪，正在自动启动（约需几十秒）…"})
+                model_ready = await llama_launcher.ensure_running()
+                if not model_ready:
+                    detail = str(llama_launcher.status().get("detail") or "")
+                    logger.warning(
+                        "briefing model unavailable; deterministic fallback: %s",
+                        detail)
+                    yield stream_sse(sequence, "status", {
+                        "state": "model_fallback",
+                        "message": detail or "模型服务不可用，将使用确定性索引摘要"})
+
+            async def should_stop() -> bool:
+                return await request.is_disconnected()
+
+            async for event in briefing.briefing_stream(
+                    index, project.root, force=body.force,
+                    should_stop=should_stop, use_model=model_ready):
+                kind = event.pop("type", "")
+                if kind == "status":
+                    # StreamSequence 的 status 载荷要求必填 state；阶段名即状态。
+                    payload = dict(event)
+                    payload["state"] = str(payload.pop("stage", "status"))
+                    yield stream_sse(sequence, "status", payload)
+                elif kind in {"file_summary", "module_summary"}:
+                    yield stream_sse(sequence, "status", {"state": kind, **event})
+                elif kind == "cancelled":
+                    yield stream_sse(sequence, "cancelled",
+                                     {"reason": "client_disconnected"})
+                    return
+                elif kind == "error":
+                    yield stream_sse(sequence, "error", event)
+                    return
+                elif kind == "complete":
+                    yield stream_sse(sequence, "complete",
+                                     {"result": event.get("briefing")})
+        except asyncio.CancelledError:
+            yield stream_sse(sequence, "cancelled", {"reason": "cancelled"})
+        except Exception:
+            diagnostic_id = _diagnostic_id()
+            logger.exception("briefing failed diagnostic_id=%s", diagnostic_id)
+            yield stream_sse(sequence, "error", {
+                "code": "generation_failed", "message": "简报生成中断",
+                "details": {"diagnostic_id": diagnostic_id}})
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers=SSE_HEADERS)
+
+
+@router.get("/projects/{project_id}/briefing/export")
+async def export_project_briefing(project_id: str) -> Response:
+    project = project_registry.get(project_id)
+    index = _get_code_index()
+    await asyncio.get_running_loop().run_in_executor(
+        None, _index_project_sync, project)
+    snapshot = index.briefing_snapshot(project.root)
+    skeleton = briefing.build_skeleton(
+        snapshot, int(get_settings().briefing.top_files))
+    payload = briefing.load_cached_briefing(snapshot, skeleton)
+    md = briefing.briefing_markdown(payload, project.name)
+    filename = urllib.parse.quote(f"{project.name}-项目简报.md")
+    return Response(
+        content=md.encode("utf-8"),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"},
+    )
+
+
+@router.post("/projects/{project_id}/trace")
+async def trace_symbol(
+    request: Request, project_id: str, body: TraceRequest,
+) -> StreamingResponse:
+    project = project_registry.get(project_id)
+    index = _get_code_index()
+    await asyncio.get_running_loop().run_in_executor(
+        None, _index_project_sync, project)
+    _project_file(project_id, body.relative_path)
+    sequence = StreamSequence(scope_id=body.relative_path)
+
+    async def gen():
+        trace_id = _diagnostic_id()
+        try:
+            # 解说层失败会自动降级为确定性模板句，因此模型不可用不阻断追踪。
+            model_ready = await llm.ready_for_generation()
+            if not model_ready:
+                model_ready = await llama_launcher.ensure_running()
+
+            async def should_stop() -> bool:
+                return await request.is_disconnected()
+
+            async for event in tracer.trace_stream(
+                    index, project.root, path=body.relative_path,
+                    line=body.line, symbol=body.symbol or "",
+                    direction=body.direction, refresh=body.refresh,
+                    should_stop=should_stop, use_model=model_ready):
+                kind = event.pop("type", "")
+                if kind == "status":
+                    payload = dict(event)
+                    payload["state"] = str(payload.pop("stage", "status"))
+                    yield stream_sse(sequence, "status", payload)
+                elif kind == "cancelled":
+                    yield stream_sse(sequence, "cancelled",
+                                     {"reason": "client_disconnected"})
+                    return
+                elif kind == "error":
+                    yield stream_sse(sequence, "error", event)
+                    return
+                elif kind == "complete":
+                    yield stream_sse(sequence, "complete",
+                                     {"result": event.get("result")})
+        except asyncio.CancelledError:
+            yield stream_sse(sequence, "cancelled", {"reason": "cancelled"})
+        except Exception:
+            logger.exception("trace failed diagnostic_id=%s", trace_id)
+            yield stream_sse(sequence, "error", {
+                "code": "generation_failed", "message": "链路追踪中断",
+                "details": {"diagnostic_id": trace_id}})
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers=SSE_HEADERS)
 
 
 # ---------- 导出与缓存管理 ----------

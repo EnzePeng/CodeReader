@@ -302,6 +302,143 @@ class PublicAPIContractTest(unittest.TestCase):
         self.assertIn('"type": "error"', response.text)
         cache_put.assert_not_called()
 
+    def test_health_configuration_and_removed_absolute_path_apis(self) -> None:
+        self.authenticate()
+        with (
+            patch("app.api.llm.ready_for_generation", new=AsyncMock(return_value=False)),
+            patch("app.api.llm.health_check", new=AsyncMock(return_value=False)),
+            patch("app.api.llama_launcher.status", return_value={
+                "phase": "idle", "detail": "", "spawned": False,
+            }),
+            patch("app.api.llama_launcher.schedule_ensure_running") as recover,
+        ):
+            health = self.client.get("/api/health")
+        self.assertEqual(health.status_code, 200, health.text)
+        self.assertFalse(health.json()["llama"]["ready"])
+        self.assertTrue(health.json()["security"]["session_required"])
+        recover.assert_called_once_with()
+
+        config = self.client.get("/api/config")
+        self.assertEqual(config.status_code, 200, config.text)
+        self.assertIn("cache", config.json())
+        diagnostic = self.client.get("/api/diagnostics")
+        self.assertEqual(diagnostic.status_code, 200, diagnostic.text)
+        self.assertEqual(set(diagnostic.json()), {"metrics", "model"})
+        self.assertEqual(self.client.get("/api/recents").json(), {"recents": []})
+        removed_recent = self.client.post(
+            "/api/recents", json={"path": str(self.root)}, headers=self.headers)
+        self.assertEqual(removed_recent.status_code, 410)
+        self.assertEqual(removed_recent.json()["error"]["code"],
+                         "absolute_recent_api_removed")
+        for endpoint in ("/api/file", "/api/structure"):
+            removed = self.client.get(endpoint)
+            self.assertEqual(removed.status_code, 410)
+            self.assertEqual(removed.json()["error"]["code"],
+                             "absolute_file_api_removed")
+
+    def test_model_settings_contract_handles_validation_and_restart(self) -> None:
+        self.authenticate()
+        values = {
+            "ctx_size": 8192, "n_gpu_layers": 32, "cache_type_k": "q8_0",
+            "cache_type_v": "q8_0", "parallel": 1, "temperature": 0.2,
+            "top_p": 0.9, "top_k": 40, "thinking": False,
+        }
+        payload = {
+            "model": "test.gguf", "model_size_gb": None, "current": values,
+            "hardware": {"gpus": []}, "restart_fields": ["ctx_size"],
+            "cache_types": ["q4_0", "q8_0", "f16"],
+        }
+        with patch("app.api.model_settings.settings_payload", return_value=payload):
+            current = self.client.get("/api/model-settings")
+        self.assertEqual(current.status_code, 200, current.text)
+        self.assertEqual(current.json()["current"], values)
+        invalid = self.client.post(
+            "/api/model-settings", json={**values, "ctx_size": 3000},
+            headers=self.headers)
+        self.assertEqual(invalid.status_code, 422)
+        with patch("app.api.llm.ready_for_generation", new=AsyncMock(return_value=False)):
+            unavailable = self.client.post(
+                "/api/model-settings/recommend", headers=self.headers)
+        self.assertEqual(unavailable.status_code, 409)
+        self.assertEqual(unavailable.json()["error"]["code"], "model_not_ready")
+
+        changed = {**values, "ctx_size": 16384}
+        with (
+            patch("app.api.model_settings.current_values") as current_values,
+            patch("app.api.model_settings.settings_payload", return_value={
+                **payload, "current": changed,
+            }),
+            patch("app.api.update_config_file") as update,
+            patch("app.api.llama_launcher.stop_async", new=AsyncMock()) as stop,
+            patch("app.api.llm.close_client", new=AsyncMock()) as close,
+            patch("app.api.llama_launcher.reset_cooldown") as reset,
+            patch("app.api.llama_launcher.schedule_ensure_running") as restart,
+        ):
+            current_values.return_value.model_dump.return_value = values
+            response = self.client.post(
+                "/api/model-settings", json=changed, headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()["restarting"])
+        update.assert_called_once()
+        stop.assert_awaited_once()
+        close.assert_awaited_once()
+        reset.assert_called_once_with()
+        restart.assert_called_once_with()
+
+    def test_project_index_search_explore_export_and_cache_surface(self) -> None:
+        project_id = self.open_project()
+        structure = self.client.get(
+            f"/api/projects/{project_id}/structure/main.py")
+        self.assertEqual(structure.status_code, 200, structure.text)
+        self.assertEqual(structure.json()["path"], "main.py")
+        self.assertGreaterEqual(len(structure.json()["segments"]), 1)
+        index_status = self.client.get(
+            f"/api/projects/{project_id}/index/status")
+        self.assertEqual(index_status.status_code, 200, index_status.text)
+        self.assertIn("state", index_status.json()["index_status"])
+        summary = self.client.get(f"/api/projects/{project_id}/summary")
+        self.assertEqual(summary.status_code, 200, summary.text)
+        self.assertGreaterEqual(summary.json()["index"]["files_indexed"], 1)
+
+        for kind, query in (("file", "main"), ("symbol", "main"), ("text", "return")):
+            result = self.client.get(
+                f"/api/projects/{project_id}/search",
+                params={"q": query, "kind": kind})
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json()["project_id"], project_id)
+        for endpoint in ("definitions", "references"):
+            result = self.client.get(
+                f"/api/projects/{project_id}/{endpoint}",
+                params={"path": "main.py", "line": 1, "column": 5})
+            self.assertEqual(result.status_code, 200, result.text)
+
+        explored = self.client.post(
+            f"/api/projects/{project_id}/explore",
+            json={"steps": [{"tool": "open_code_span", "arguments": {
+                "path": "main.py", "start_line": 1, "end_line": 2,
+            }}]},
+            headers=self.headers,
+        )
+        self.assertEqual(explored.status_code, 200, explored.text)
+        self.assertIn("def main", explored.json()["results"][0]["content"])
+        rejected = self.client.post(
+            f"/api/projects/{project_id}/explore",
+            json={"steps": [{"tool": "shell", "arguments": {"query": "dir"}}]},
+            headers=self.headers,
+        )
+        self.assertEqual(rejected.status_code, 400, rejected.text)
+        self.assertEqual(rejected.json()["error"]["code"], "invalid_exploration")
+        exported = self.client.get(
+            f"/api/projects/{project_id}/export/main.py")
+        self.assertEqual(exported.status_code, 200, exported.text)
+        self.assertIn("text/markdown", exported.headers["content-type"])
+        self.assertIn("main.py", exported.text)
+        cleared = self.client.post(
+            f"/api/projects/{project_id}/cache/clear",
+            json={"path": "main.py"}, headers=self.headers)
+        self.assertEqual(cleared.status_code, 200, cleared.text)
+        self.assertTrue(cleared.json()["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

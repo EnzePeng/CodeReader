@@ -8,5 +8,12 @@
     "esModuleInterop": true,
     "outDir": "../.test-dist"
   },
-  "include": ["src/state.ts", "src/scope.ts", "tests/state.test.ts", "tests/scope.test.ts"]
+  "include": [
+    "src/state.ts",
+    "src/scope.ts",
+    "src/storage.ts",
+    "tests/state.test.ts",
+    "tests/scope.test.ts",
+    "tests/storage.test.ts"
+  ]
 }

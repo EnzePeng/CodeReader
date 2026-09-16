@@ -4,12 +4,12 @@
   "llama": {
     "autostart": true,
     "server_exe": "llama/llama-server.exe",
-    "model": "Qwen3.5-9B.Q4_K_M.gguf",
-    "alias": "qwen3.5-9b",
+    "model": "qwen2.5-coder-7b-instruct-q4_k_m.gguf",
+    "alias": "qwen2.5-coder-7b",
     "base_url": "http://127.0.0.1:8711",
     "host": "127.0.0.1",
     "port": 8711,
-    "ctx_size": 16384,
+    "ctx_size": 32768,
     "n_gpu_layers": 99,
     "cache_type_k": "q8_0",
     "cache_type_v": "q8_0",
@@ -27,7 +27,7 @@
     "overview_max_tokens": 500,
     "segment_max_tokens": 900,
     "segment_max_tokens_detailed": 1600,
-    "chat_max_tokens": 1200,
+    "chat_max_tokens": 2000,
     "project_overview_context_tokens": 1250,
     "project_segment_context_tokens": 2000,
     "project_chat_context_tokens": 3000,
@@ -37,8 +37,8 @@
   "agent": {
     "enabled": true,
     "protocol": "auto",
-    "max_research_steps": 3,
-    "max_tool_calls": 8,
+    "max_research_steps": 6,
+    "max_tool_calls": 16,
     "max_parallel_reads": 3,
     "planner_max_tokens": 256,
     "same_call_limit": 2,
@@ -50,6 +50,7 @@
     "context_soft_ratio": 0.75,
     "context_hard_ratio": 0.9,
     "session_ttl_minutes": 120,
-    "max_sessions": 64
+    "max_sessions": 64,
+    "evidence_tokens": 14000
   }
 }

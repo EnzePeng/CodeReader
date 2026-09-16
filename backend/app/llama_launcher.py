@@ -172,12 +172,23 @@ class LlamaSupervisor:
         return task
 
     async def ensure_running(self) -> bool:
-        from .llm import health_check
+        from .llm import authorized_check, health_check
 
         if await health_check():
+            if await authorized_check():
+                with self._thread_lock:
+                    self._state.update(phase="ready", detail="模型已就绪")
+                return True
+            # 8711 上活着一个不属于本实例的 llama-server（/health 无需鉴权，
+            # 但推理请求会对不上本实例的随机 API key）。重启本端无法接管
+            # 端口，必须显式报告，而不是让所有推理请求静默 401。
             with self._thread_lock:
-                self._state.update(phase="ready", detail="模型已就绪")
-            return True
+                self._state.update(
+                    phase="error",
+                    detail="模型服务已运行但密钥不匹配：端口被其他 CodeReader "
+                           "实例的 llama-server 占用，请关闭旧实例后重试",
+                )
+            return False
 
         cfg = get_config()["llama"]
         if not cfg.get("autostart", True):
@@ -187,7 +198,15 @@ class LlamaSupervisor:
 
         async with self.async_lock():
             if await health_check():
-                return True
+                if await authorized_check():
+                    return True
+                with self._thread_lock:
+                    self._state.update(
+                        phase="error",
+                        detail="模型服务已运行但密钥不匹配：端口被其他 CodeReader "
+                               "实例的 llama-server 占用，请关闭旧实例后重试",
+                    )
+                return False
             now = time.monotonic()
             if now - self._last_attempt < RETRY_COOLDOWN:
                 return False

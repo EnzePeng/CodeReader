@@ -21,6 +21,9 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
-    chunkSizeWarningLimit: 900,
+    // CodePane is a lazy route and Monaco is intentionally kept in that
+    // on-demand chunk. Splitting Monaco further makes Vite preload its pieces
+    // from index.html, which increases initial loading instead of reducing it.
+    chunkSizeWarningLimit: 2400,
   },
 })

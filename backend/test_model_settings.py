@@ -55,7 +55,7 @@ class ModelSettingsTests(unittest.TestCase):
 
 class ModelSettingsApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_recommendation_does_not_apply_configuration(self) -> None:
-        with mock.patch.object(api.llm, "health_check", new=mock.AsyncMock(return_value=True)), \
+        with mock.patch.object(api.llm, "ready_for_generation", new=mock.AsyncMock(return_value=True)), \
              mock.patch.object(api.llm, "structured_complete", new=mock.AsyncMock(
                  return_value=recommendation())), \
              mock.patch.object(api.model_settings, "settings_payload", return_value={

@@ -376,6 +376,7 @@ class ResearchAgent:
         question: str,
         initial_evidence: Sequence[Evidence],
         repository_map: str,
+        diagnostic: bool = False,
     ) -> ResearchOutcome:
         started = time.monotonic()
         wall_limit = float(self.settings.wall_time_seconds)
@@ -402,6 +403,12 @@ class ResearchAgent:
                 ),
             },
         ]
+        if diagnostic:
+            messages[0]["content"] += (
+                " This is fault diagnosis: investigate the reported failure, compare hypotheses, "
+                "inspect callers/callees and related tests before concluding. A matching symbol "
+                "alone does not establish a root cause. Do not claim execution or verified fixes."
+            )
         evidence = list(initial_evidence)
         known = {self._evidence_key(item) for item in evidence}
         signature_counts: Dict[str, int] = {}

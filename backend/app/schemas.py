@@ -67,12 +67,27 @@ class EvidenceAnchor(BaseModel):
     symbol: Optional[str] = Field(default=None, max_length=512)
 
 
-class ChatRequest(ProjectPathRequest):
+class ChatRequest(BaseModel):
+    project_id: str = Field(min_length=1)
+    relative_path: Optional[str] = Field(default=None, min_length=1, max_length=4096)
+    mode: Literal["ask", "debug"] = "ask"
     question: str = Field(min_length=1, max_length=10_000)
     selection: Optional[Selection] = None
     history: List[ChatMessage] = Field(default_factory=list, max_length=50)
     conversation_id: Optional[str] = Field(default=None, min_length=8, max_length=128)
     job_id: Optional[str] = None
+
+
+class BriefingGenerateRequest(BaseModel):
+    force: bool = False
+
+
+class TraceRequest(BaseModel):
+    relative_path: str = Field(min_length=1, max_length=4096)
+    line: Optional[int] = Field(default=None, ge=1)
+    symbol: Optional[str] = Field(default=None, max_length=512)
+    direction: Literal["downstream", "upstream"] = "downstream"
+    refresh: bool = False
 
 
 class Evidence(BaseModel):

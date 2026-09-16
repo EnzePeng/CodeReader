@@ -55,19 +55,10 @@ if (Test-Path -LiteralPath $out) {
 }
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 Push-Location (Join-Path $root "backend")
-uv run --frozen pyinstaller --noconfirm --clean --onefile run.py --name CodeReader `
+uv run --frozen pyinstaller --noconfirm --clean `
     --distpath $out `
     --workpath (Join-Path $root "backend\build") `
-    --specpath (Join-Path $root "backend") `
-    --add-data "$root\frontend\dist;static" `
-    --hidden-import uvicorn.logging `
-    --hidden-import uvicorn.loops.auto `
-    --hidden-import uvicorn.loops.asyncio `
-    --hidden-import uvicorn.protocols.http.auto `
-    --hidden-import uvicorn.protocols.http.h11_impl `
-    --hidden-import uvicorn.protocols.websockets.auto `
-    --hidden-import uvicorn.lifespan.on `
-    --hidden-import anyio._backends._asyncio
+    (Join-Path $root "backend\CodeReader.spec")
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller 打包失败" }
 Pop-Location
 

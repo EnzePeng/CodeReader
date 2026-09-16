@@ -23,8 +23,8 @@ const SIZE_KEY = 'cr_chat_size'
 const MIN_W = 320        // 最小宽度
 const MIN_H = 380        // 最小高度
 const EDGE = 8           // 距视口边缘的保护间距
-const DEFAULT_W = 400    // 与 styles.css 里 .chat-drawer 的默认尺寸一致
-const DEFAULT_H = 500
+const DEFAULT_W = 580    // 与 styles.css 里 .chat-drawer 的默认尺寸一致
+const DEFAULT_H = 680
 
 type Pos = { x: number; y: number }
 type Size = { w: number; h: number }
@@ -98,6 +98,9 @@ export default function ChatDrawer({
   const [msgs, setMsgs] = useState<ChatMsg[]>([])
   const [input, setInput] = useState('')
   const [useSel, setUseSel] = useState(true)
+  const [scope, setScope] = useState<'project' | 'file'>('project')
+  const [mode, setMode] = useState<'debug' | 'ask'>('debug')
+  const activePath = scope === 'file' ? relativePath : null
   const [conversationId, setConversationId] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
@@ -135,11 +138,14 @@ export default function ChatDrawer({
     requestKeyRef.current++
     setMsgs([])
     setConversationId(null)
+    setScope('project')
+    setMode('debug')
     const next = idleJob(requestKeyRef.current)
     jobRef.current = next
     setJob(next)
     setInput('')
     nearBottomRef.current = true
+    return () => { abortRef.current?.abort() }
   }, [sessionKey])
 
   useEffect(() => {
@@ -241,7 +247,7 @@ export default function ChatDrawer({
 
   const send = () => {
     const question = input.trim()
-    if (!question || streaming || !relativePath || !projectId || !ready) return
+    if (!question || streaming || !projectId || !ready) return
     const history = msgs
     setMsgs(m => [...m,
       { role: 'user', content: question, status: 'done' },
@@ -255,7 +261,7 @@ export default function ChatDrawer({
     const started = beginJob(jobRef.current, requestKey)
     jobRef.current = started
     setJob(started)
-    const sel = useSel && selection ? { start_line: selection.start, end_line: selection.end } : null
+    const sel = activePath && useSel && selection ? { start_line: selection.start, end_line: selection.end } : null
     const updateAssistant = (fn: (message: ChatMsg) => ChatMsg) => {
       setMsgs(current => {
         const next = [...current]
@@ -281,6 +287,7 @@ export default function ChatDrawer({
       return [...merged.values()]
     }
     const deltaBatch = createDeltaBatch(chunks => {
+      if (requestKey !== requestKeyRef.current) return
       const text = chunks.get('chat') ?? ''
       if (!text) return
       setMsgs(current => {
@@ -335,7 +342,8 @@ export default function ChatDrawer({
     }
     streamJobSSE('/api/chat', {
       project_id: projectId,
-      relative_path: relativePath,
+      relative_path: activePath,
+      mode,
       question,
       selection: sel,
       conversation_id: conversationId,
@@ -381,9 +389,9 @@ export default function ChatDrawer({
 
   if (!open) {
     return (
-      <button className="chat-fab" onClick={onToggle} disabled={!relativePath}
-        title={relativePath ? '就当前代码提问' : '先打开一个文件'}>
-        追问
+      <button className="chat-fab" onClick={onToggle} disabled={!projectId}
+        title={projectId ? '分析整个项目、粘贴报错并排查原因' : '先打开项目目录'}>
+        项目诊断
       </button>
     )
   }
@@ -403,7 +411,7 @@ export default function ChatDrawer({
   }
 
   return (
-    <div ref={panelRef} style={panelStyle} role="dialog" aria-label="代码追问"
+    <div ref={panelRef} style={panelStyle} role="dialog" aria-label="项目对话与诊断"
       className={`chat-drawer${dragMode ? ` drag-${dragMode}` : ''}`}>
       <div className="chat-head" title="按住拖动位置，双击恢复默认布局"
         onPointerDown={onHeadDown}
@@ -412,7 +420,7 @@ export default function ChatDrawer({
         onPointerCancel={endDrag}
         onDoubleClick={resetLayout}
       >
-        <span>代码追问</span>
+        <span>项目对话与诊断</span>
         <span className="chat-tools">
           <button className="icon-btn" title="清空对话" disabled={streaming}
             onClick={() => { setMsgs([]); setConversationId(null) }}>清空</button>
@@ -420,14 +428,24 @@ export default function ChatDrawer({
         </span>
       </div>
       <div className="chat-ctx">
-        <span className="chip chip-file" title={relativePath || ''}>{relativePath?.split(/[\\/]/).pop()}</span>
-        {selection && (
+        <select aria-label="分析范围" value={scope} disabled={streaming}
+          onChange={e => setScope(e.target.value as 'project' | 'file')}>
+          <option value="project">整个项目</option>
+          <option value="file" disabled={!relativePath}>当前文件</option>
+        </select>
+        <select aria-label="对话模式" value={mode} disabled={streaming}
+          onChange={e => setMode(e.target.value as 'debug' | 'ask')}>
+          <option value="debug">排查错误</option>
+          <option value="ask">代码问答</option>
+        </select>
+        {activePath && <span className="chip chip-file" title={activePath}>{activePath.split(/[\\/]/).pop()}</span>}
+        {activePath && selection && (
           <label className="sel-toggle">
             <input type="checkbox" checked={useSel} onChange={e => setUseSel(e.target.checked)} />
             引用选中的第 {selection.start}~{selection.end} 行
           </label>
         )}
-        {!selection && <span className="dim">在左侧代码中拖选行，可针对性提问</span>}
+        {!activePath && <span className="dim">自动检索项目代码与调用关系</span>}
       </div>
       <div className="chat-list" ref={listRef} onScroll={event => {
         const el = event.currentTarget
@@ -435,7 +453,9 @@ export default function ChatDrawer({
       }}>
         {msgs.length === 0 && (
           <div className="chat-empty">
-            例如：这个函数的返回值在哪里被用到？这段正则在匹配什么？这个类的生命周期是怎样的？
+            无需选择文件。描述异常现象、预期结果，或粘贴完整报错堆栈。
+            我会按需读取项目源码、追踪调用关系，给出问题位置、原因、修改建议和验证步骤。
+            <p className="dim">诊断范围以检索到的证据为准；不会自动修改文件或执行项目。</p>
           </div>
         )}
         {msgs.map((m, i) => (
@@ -453,16 +473,16 @@ export default function ChatDrawer({
         <textarea
           rows={2}
           value={input}
-          placeholder={ready ? '输入问题，Enter 发送，Shift+Enter 换行' : '等待模型就绪…'}
-          disabled={!ready}
+          placeholder={ready ? '描述问题或粘贴报错，Enter 发送，Shift+Enter 换行' : '等待模型就绪…'}
+          disabled={!ready || !projectId}
           onChange={e => setInput(e.target.value)}
           onKeyDown={e => {
-            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() }
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() }
           }}
         />
         {streaming
           ? <button className="btn-sm warn" onClick={stop}>停止</button>
-          : <button className="btn-primary" onClick={send} disabled={!input.trim() || !ready}>发送</button>}
+          : <button className="btn-primary" onClick={send} disabled={!input.trim() || !ready || !projectId}>发送</button>}
       </div>
       <div className="chat-resize-grip" title="拖拽调整大小"
         onPointerDown={onGripDown}

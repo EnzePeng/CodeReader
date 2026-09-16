@@ -5,6 +5,7 @@ export interface SelectionActionsProps {
   selection: LineRange | null
   relativePath: string
   onAsk: () => void
+  onTrace: () => void
   onCopyCode: () => void | Promise<void>
   onDismiss: () => void
   status?: string | null
@@ -14,6 +15,7 @@ export default function SelectionActions({
   selection,
   relativePath,
   onAsk,
+  onTrace,
   onCopyCode,
   onDismiss,
   status,
@@ -93,6 +95,14 @@ export default function SelectionActions({
         aria-label={`就此追问，${rangeLabel}`}
       >
         就此追问
+      </button>
+      <button
+        type="button"
+        className="btn-sm selection-action selection-action-trace"
+        onClick={onTrace}
+        aria-label={`追踪调用链，${rangeLabel}`}
+      >
+        追踪调用链
       </button>
       <button
         type="button"

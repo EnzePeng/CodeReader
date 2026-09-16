@@ -8,13 +8,15 @@
 ## 功能
 
 - **逐段中文解读**：Python 文件按 AST 精准切分（模块说明 / 导入 / 全局定义 / 类 / 函数 / 入口），逐段流式生成中文讲解；其他语言按通用规则分块解读
+- **项目简报（一键导读）**：打开新项目不必再"从哪读起"——入口点、目录导览、模块依赖图（Mermaid）、按调用图排名的核心抽象与建议阅读顺序全部由索引确定性生成；模型只负责在骨架之上补充逐文件/逐模块/项目定位三类受限摘要，失败自动降级为确定性文本，绝不编造架构
+- **链路追踪（分步导览）**：在任意符号上沿"下游被调/上游调用"两个方向逐跳展开调用链，每一步都落在真实源码行；索引无法唯一确定的歧义调用会单独列入"可能的分支"，绝不混入主链；附 Mermaid 时序图与 Markdown 导出
 - **简单 / 逐行双模式**：右侧面板可切换「简单」（每段 2~4 句通俗概括）和「逐行」（按"第 X 行：…"逐行细讲）两种解读深度；同一段的两种结果分开缓存，随时切换秒回
 - **自动全部 / 手动选块**：可以一键解读整个文件，也可以切到"手动选块"，只点想看的段落，每段还能各自选简单或逐行模式
 - **项目视角的文件总览**：不只概括当前文件，还会结合项目地图说明它在整个项目中的职责、上游入口、下游依赖与主要数据流
 - **跨文件关系打通**：打开项目后自动建立关系索引，解析函数、类、方法、导入别名、对象构造类型、直接/递归调用与反向调用方；解读每个分段时自动携带相关真实源码，而不再只看当前 `py` 文件的一小段
 - **双栏联动**：点击右侧解读卡片，左侧代码高亮滚动到对应行；点击代码行，右侧定位对应卡片
 - **结构大纲**：类 / 函数大纲导航，点击跳转
-- **项目级追问**：先由 Harness 确定性装入当前范围、import 精确定义和调用证据；证据不足时再启动最多 3 步、8 次调用的只读研究循环，适合询问「这个函数在哪」「谁调用它」「数据如何流动」「这个文件在项目中负责什么」
+- **项目级追问**：先由 Harness 确定性装入当前范围、import 精确定义和调用证据；证据不足时再启动默认配置最多 6 步、16 次调用的只读研究循环，适合询问「这个函数在哪」「谁调用它」「数据如何流动」「这个文件在项目中负责什么」
 - **跨文件连续会话**：追问按项目保存，点击证据切换到其他文件不会清空聊天；会话只在本地进程内保留 locator/hash，不长期复制源码正文
 - **可验证代码证据**：总览、分段和追问在正文前返回项目内证据，引用可跳转到文件与行号；定义和引用问题优先返回索引事实
 - **增量 Python 索引**：SQLite 持久化符号、调用、反向引用与 FTS5 文本块，只重建发生变化的文件，并展示索引状态
@@ -24,6 +26,20 @@
 - **项目感知缓存**：解读结果按当前代码、模型、思考状态和项目索引指纹缓存；其他文件的相关实现变化后不会继续误用旧的跨文件解读
 - **导出报告**：一键导出当前文件的完整中文解读为 Markdown
 - **服务自愈**：模型服务意外退出时自动重启
+
+## 项目诊断（v2.3）
+
+打开目录后点击「开始项目诊断」或右下角「项目诊断」，无需选择文件。
+输入异常现象、预期行为或完整堆栈；可以切换「整个项目 / 当前文件」和「排查错误 / 代码问答」。
+模型根据仓库地图、相关源码、调用关系与测试源码给出定位、原因、修改建议和验证步骤。
+证据按钮可直接跳转到源码。对话在同一项目内跨文件保留，切换项目会重置。
+
+本版本默认 Qwen2.5-Coder-7B Q4_K_M、32K、单并发，源码证据预算 14,000 tokens。
+8GB 显存机器可先试此配置；资源不足时在模型参数中降至 16K，并降低证据预算。
+索引覆盖可索引文件，不代表每轮完整审查全部代码。Python 支持精确调用图，其他语言主要是文本检索。
+诊断不自动修改文件或执行测试，建议仍需结合业务规则验证。
+
+[设计取舍与 CodeGraph 评估](docs/decisions/ADR-003-project-diagnosis.md)
 
 ## 目录结构（开发）
 
@@ -68,9 +84,9 @@ GitHub Release 提供轻量 Windows x64 压缩包，**不包含 llama.cpp 和 GG
    - AMD/Intel 显卡：下载 Windows x64 Vulkan 压缩包并解压到 `llama/`。
    - 解压完成后应直接存在 `llama/llama-server.exe`，不要再多套一层目录。
 3. 下载至少一个 GGUF 模型并放入 `models/`：
-   - 默认模型：[Qwen3.5-9B Q4_K_M](https://huggingface.co/lmstudio-community/Qwen3.5-9B-GGUF/blob/main/Qwen3.5-9B-Q4_K_M.gguf)（社区 GGUF 转换）。
-   - 更轻量：[Qwen2.5-Coder-7B-Instruct GGUF](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/tree/main)（Qwen 官方仓库，选择 Q4_K_M 文件）。
-4. 将 `config.json` 中的 `llama.model` 改成实际下载的文件名。默认值是 `Qwen3.5-9B.Q4_K_M.gguf`；若下载文件名为 `Qwen3.5-9B-Q4_K_M.gguf`，也可以直接将文件重命名为默认值。
+   - 可选模型：[Qwen3.5-9B Q4_K_M](https://huggingface.co/lmstudio-community/Qwen3.5-9B-GGUF/blob/main/Qwen3.5-9B-Q4_K_M.gguf)（社区 GGUF 转换）。
+   - 默认模型：[Qwen2.5-Coder-7B-Instruct GGUF](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/tree/main)（Qwen 官方仓库，选择 Q4_K_M 文件）。
+4. 将 `config.json` 中的 `llama.model` 改成实际下载的文件名。随包默认值是 `qwen2.5-coder-7b-instruct-q4_k_m.gguf`；若下载文件名为 `Qwen3.5-9B-Q4_K_M.gguf`，也可以直接将文件重命名为默认值。
 5. 双击 `CodeReader.exe`，浏览器会打开 http://127.0.0.1:8710；关闭控制台窗口即退出。
 
 目标机器支持 Windows 10/11 x64。CUDA 包要求 NVIDIA 驱动支持对应 CUDA 版本，但无需安装 CUDA Toolkit；CPU 包不要求独立显卡。
@@ -133,10 +149,17 @@ Release 附件包含轻量 ZIP 和对应的 SHA-256 校验文件，不会上传 
 | `explain.chat_current_file_tokens` | 旧客户端配置兼容字段；当前文件由 ContextBroker 按需装入 |
 | `explain.project_dependency_depth` | 关联源码递归展开层数（默认 2） |
 | `agent.protocol` | 研究协议：`auto` 探针后选择 native tool call，否则使用 JSON Schema |
-| `agent.max_research_steps` / `max_tool_calls` | 单次追问最多 3 个研究步骤 / 8 次只读工具调用 |
+| `agent.max_research_steps` / `max_tool_calls` | 单次追问预算；随包配置为 6 个研究步骤 / 16 次只读工具调用 |
+| `agent.evidence_tokens` | 最终回答的源码证据上限，随包为 14000；受总上下文预算约束 |
 | `agent.repo_map_tokens` / `tool_result_tokens` | 导航地图与单个模型可见工具结果上限 |
 | `agent.context_soft_ratio` / `context_hard_ratio` | 统一上下文总账本的压缩阈值与硬上限（默认 0.75 / 0.90） |
 | `agent.session_ttl_minutes` / `max_sessions` | 项目级内存会话 TTL 与 LRU 数量（默认 120 / 64） |
+| `briefing.top_files` | 简报核心文件数量上限，按调用图重要度挑选（默认 24） |
+| `briefing.max_modules` | 简报模块级摘要的目录数上限（默认 12） |
+| `briefing.file_summary_max_tokens` / `module_summary_max_tokens` / `project_summary_max_tokens` | 简报三层摘要各自的生成上限 |
+| `trace.depth` / `trace.branch_width` | 链路追踪的 BFS 最大深度（默认 4）与每节点展开宽度（默认 6） |
+| `trace.max_nodes` / `trace.min_confidence` | 链路追踪节点总数上限（默认 32）与计入主链的最小置信度（默认 0.9） |
+| `trace.narration_max_tokens` | 每条链路解说任务的生成上限 |
 
 ## 常见问题
 
@@ -153,6 +176,7 @@ Release 附件包含轻量 ZIP 和对应的 SHA-256 校验文件，不会上传 
 - 模型：Qwen3.5-9B Q4_K_M / qwen2.5-coder-7B Q4_K_M（8GB 显存友好；快速模式使用 non-thinking profile，深度模式使用 thinking profile）
 - 项目级上下文：Python 3.13 AST + SQLite/FTS5 增量索引，以精确定义/引用、调用图和 BM25 混合召回，再按模型 tokenizer 的 token 预算打包证据
 - 追问 Harness：ContextBroker 确定性预取 + 有界只读 ResearchAgent + 项目级内存 ConversationStore；设计取舍见 [ADR-001](docs/decisions/ADR-001-evidence-first-cross-file-harness.md)
+- 项目简报与链路追踪：确定性索引骨架（入口点/模块图/核心抽象排名）优先，模型摘要经 JSON Schema 强约束且可降级；设计取舍见 [ADR-002](docs/decisions/ADR-002-deterministic-briefing-and-tracing.md)
 - 后端：FastAPI + httpx（SSE 流式），Python `ast` 分段，SQLite 缓存
 - 前端：React 18 + Vite + Monaco Editor + react-markdown（全部本地打包，零 CDN）
 - 打包：PyInstaller onefile

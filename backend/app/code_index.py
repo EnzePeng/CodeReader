@@ -1410,6 +1410,136 @@ class CodeIndex:
             ).fetchall()
             return [dict(row) for row in rows]
 
+    def briefing_snapshot(self, root: Union[str, Path]) -> Dict[str, Any]:
+        """Raw deterministic rows for the project briefing.
+
+        Everything the briefing derives (entry points, module graph, core-file
+        ranking, reading order) is computed from these rows; no model output is
+        involved. Symbols are top-level only; call in-degree counts resolved
+        edges so ambiguous bindings never inflate the ranking.
+        """
+        with self._connect() as conn:
+            _, project_id = self._lookup_project(conn, root)
+            if project_id is None:
+                return {"files": [], "symbols": [], "imports": [], "inbound": [],
+                        "entry_chunks": []}
+            files = [dict(row) for row in conn.execute(
+                """SELECT path,module_name,language,line_count,source_hash
+                   FROM files WHERE project_id=? ORDER BY path COLLATE NOCASE""",
+                (project_id,),
+            )]
+            symbols = [dict(row) for row in conn.execute(
+                """SELECT f.path,s.name,s.kind,s.qualified_name,s.signature,s.start_line
+                   FROM symbols s JOIN files f ON f.id=s.file_id
+                   WHERE f.project_id=? AND s.parent=''
+                   ORDER BY f.path,s.start_line""", (project_id,),
+            )]
+            imports = [dict(row) for row in conn.execute(
+                """SELECT DISTINCT f.path,i.module FROM imports i
+                   JOIN files f ON f.id=i.file_id
+                   WHERE f.project_id=? AND i.binding_scope='' AND i.module<>''
+                   ORDER BY f.path,i.module""", (project_id,),
+            )]
+            inbound = {str(row["target_path"]): int(row["resolved_inbound"])
+                       for row in conn.execute(
+                """SELECT tf.path target_path,COUNT(DISTINCT c.id) resolved_inbound
+                   FROM calls c
+                   JOIN symbols ts ON ts.id=c.target_symbol_id
+                   JOIN files tf ON tf.id=ts.file_id
+                   WHERE tf.project_id=? AND c.resolution_status='resolved'
+                   GROUP BY tf.path""", (project_id,),
+            )}
+            markers = ["%__name__%", "%uvicorn.run%", "%FastAPI(%", "%Flask(%",
+                       "%argparse.ArgumentParser(%", "%click.command%",
+                       "%typer.Typer(%", "%celery -A %", "%if __name__ == %"]
+            clauses = " OR ".join("tc.content LIKE ?" for _ in markers)
+            entry_chunks = [dict(row) for row in conn.execute(
+                f"""SELECT tc.start_line,tc.end_line,tc.content,f.path
+                    FROM text_chunks tc JOIN files f ON f.id=tc.file_id
+                    WHERE f.project_id=? AND f.language='python' AND ({clauses})
+                    ORDER BY f.path,tc.start_line LIMIT 400""",
+                [project_id, *markers],
+            )]
+        return {"files": files, "symbols": symbols, "imports": imports,
+                "inbound": inbound, "entry_chunks": entry_chunks}
+
+    def trace_edge_rows(
+        self,
+        root: Union[str, Path],
+        symbol_id: int,
+        direction: str,
+        min_confidence: float = 0.9,
+        limit: int = 40,
+    ) -> List[Dict[str, Any]]:
+        """Resolved call edges touching ``symbol_id`` with both endpoint symbols.
+
+        Downstream returns the symbols this symbol calls; upstream returns the
+        symbols that call it. Only ``resolved`` edges at or above
+        ``min_confidence`` are returned — ambiguous bindings must never become
+        exact trace steps.
+        """
+        if direction not in {"downstream", "upstream"}:
+            raise ValueError("direction must be downstream or upstream")
+        with self._connect() as conn:
+            _, project_id = self._lookup_project(conn, root)
+            if project_id is None:
+                return []
+            if direction == "downstream":
+                edge_filter = "c.caller_symbol_id=?"
+                target_join = "JOIN symbols t ON t.id=c.target_symbol_id JOIN files tf ON tf.id=t.file_id"
+                target_columns = ("t.id symbol_id,t.name symbol_name,t.qualified_name,"
+                                  "t.kind symbol_kind,t.signature symbol_signature,"
+                                  "t.start_line symbol_start_line,t.end_line symbol_end_line,"
+                                  "tf.path symbol_path,tf.module_name symbol_module")
+            else:
+                edge_filter = "c.target_symbol_id=?"
+                target_join = "JOIN symbols t ON t.id=c.caller_symbol_id JOIN files tf ON tf.id=t.file_id"
+                target_columns = ("t.id symbol_id,t.name symbol_name,t.qualified_name,"
+                                  "t.kind symbol_kind,t.signature symbol_signature,"
+                                  "t.start_line symbol_start_line,t.end_line symbol_end_line,"
+                                  "tf.path symbol_path,tf.module_name symbol_module")
+            rows = conn.execute(
+                f"""SELECT c.id call_id,c.callee_expr,c.confidence,
+                           c.start_line call_start_line,c.end_line call_end_line,
+                           cf.path call_path,{target_columns}
+                    FROM calls c
+                    JOIN files cf ON cf.id=c.file_id
+                    {target_join}
+                    WHERE cf.project_id=? AND {edge_filter}
+                      AND c.resolution_status='resolved' AND c.confidence>=?
+                    ORDER BY c.confidence DESC,t.name,t.start_line LIMIT ?""",
+                (project_id, symbol_id, min_confidence, max(1, limit)),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def trace_ambiguous_rows(
+        self,
+        root: Union[str, Path],
+        symbol_id: int,
+        direction: str,
+        limit: int = 20,
+    ) -> List[Dict[str, Any]]:
+        """Ambiguous call sites touching ``symbol_id``; reported, never traced."""
+        if direction not in {"downstream", "upstream"}:
+            raise ValueError("direction must be downstream or upstream")
+        with self._connect() as conn:
+            _, project_id = self._lookup_project(conn, root)
+            if project_id is None:
+                return []
+            if direction == "downstream":
+                edge_filter = "c.caller_symbol_id=?"
+            else:
+                edge_filter = "c.target_symbol_id=?"
+            rows = conn.execute(
+                f"""SELECT c.callee_name,c.callee_expr,c.start_line,c.end_line,cf.path
+                    FROM calls c JOIN files cf ON cf.id=c.file_id
+                    WHERE cf.project_id=? AND {edge_filter}
+                      AND c.resolution_status='ambiguous'
+                    ORDER BY cf.path,c.start_line LIMIT ?""",
+                (project_id, symbol_id, max(1, limit)),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
     def search_text(self, root: Union[str, Path], query: str, limit: int = 20) -> List[Dict[str, Any]]:
         match = _fts_query(query)
         with self._connect() as conn:

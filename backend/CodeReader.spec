@@ -1,11 +1,15 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+from pathlib import Path
+
+backend_root = Path(SPECPATH)
+project_root = backend_root.parent
 
 a = Analysis(
-    ['run.py'],
-    pathex=[],
+    [str(backend_root / 'run.py')],
+    pathex=[str(backend_root)],
     binaries=[],
-    datas=[('E:/Project/code-reader/frontend/dist', 'static')],
+    datas=[(str(project_root / 'frontend' / 'dist'), 'static')],
     hiddenimports=['uvicorn.logging', 'uvicorn.loops.auto', 'uvicorn.loops.asyncio', 'uvicorn.protocols.http.auto', 'uvicorn.protocols.http.h11_impl', 'uvicorn.protocols.websockets.auto', 'uvicorn.lifespan.on', 'anyio._backends._asyncio'],
     hookspath=[],
     hooksconfig={},

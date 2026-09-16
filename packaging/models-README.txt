@@ -1,11 +1,9 @@
-此目录需要放置至少一个 GGUF 模型文件。
+此目录需要放置 GGUF 模型文件。
 
-默认配置使用 Qwen3.5-9B Q4_K_M：
-https://huggingface.co/lmstudio-community/Qwen3.5-9B-GGUF/blob/main/Qwen3.5-9B-Q4_K_M.gguf
-
-更轻量的 Qwen2.5-Coder-7B-Instruct Q4_K_M：
+默认模型：Qwen2.5-Coder-7B-Instruct Q4_K_M
 https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/tree/main
+默认文件名：qwen2.5-coder-7b-instruct-q4_k_m.gguf
 
-下载后把 .gguf 文件直接放在本目录，并将 config.json 中 llama.model
-改为实际文件名。默认配置名为 Qwen3.5-9B.Q4_K_M.gguf；如果下载的文件名
-是 Qwen3.5-9B-Q4_K_M.gguf，可以修改配置，也可以将文件重命名为默认名称。
+下载后放入本目录；如文件名不同，请修改 config.json 中 llama.model。
+随包配置为 32K 上下文、单并发。显存不足时可降至 16K。
+也可在模型菜单选择其他 GGUF 模型。

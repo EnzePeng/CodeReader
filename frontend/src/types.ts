@@ -127,3 +127,152 @@ export interface LineRange {
   start: number
   end: number
 }
+
+// ---------- 项目简报 ----------
+
+export interface BriefingEntryPoint {
+  path: string
+  line: number
+  kind: string
+  label: string
+}
+
+export interface BriefingDirectory {
+  path: string
+  label: string
+  file_count: number
+  languages: Record<string, number>
+}
+
+export interface BriefingEdge {
+  from: string
+  to: string
+  weight: number
+}
+
+export interface BriefingSymbol {
+  name: string
+  kind: string
+  signature: string
+  start_line: number
+}
+
+export interface BriefingCoreFile {
+  path: string
+  score: number
+  resolved_inbound: number
+  import_refs: number
+  line_count: number
+  symbols: BriefingSymbol[]
+}
+
+export interface BriefingReadingItem {
+  path: string
+  line: number
+  label: string
+  reason: string
+}
+
+export interface BriefingSkeleton {
+  project: { total_files: number; languages: Record<string, number>; total_directories: number }
+  entry_points: BriefingEntryPoint[]
+  directories: BriefingDirectory[]
+  module_edges: BriefingEdge[]
+  module_graph_mermaid: string
+  core_files: BriefingCoreFile[]
+  reading_order: BriefingReadingItem[]
+}
+
+export type SummarySource = 'model' | 'deterministic' | 'cache' | string
+
+export interface SummaryRecord {
+  summary: string
+  source: SummarySource
+}
+
+export interface BriefingPositioning {
+  positioning: string
+  overview: string
+  mechanisms: string[]
+  source?: SummarySource
+}
+
+export interface BriefingSummaryState {
+  status: 'missing' | 'partial' | 'cached' | 'complete' | 'empty' | string
+  model?: string
+  thinking?: boolean
+  generated_at?: number
+}
+
+export interface Briefing {
+  signature: string
+  skeleton: BriefingSkeleton
+  prompt_version?: string
+  summary_state: BriefingSummaryState
+  files: Record<string, SummaryRecord>
+  modules: Record<string, SummaryRecord>
+  positioning: BriefingPositioning | null
+}
+
+// ---------- 链路追踪 ----------
+
+export interface TraceNode {
+  symbol_id: number
+  name: string
+  qualified_name: string
+  kind: string
+  signature: string
+  path: string
+  module: string
+  start_line: number
+  end_line: number
+  hop: number
+}
+
+export interface TraceEdge {
+  id: string
+  from: number
+  to: number
+  from_name: string
+  to_name: string
+  call_path: string
+  call_start_line: number
+  call_end_line: number
+  callee_expr: string
+  confidence: number
+}
+
+export interface TraceBranch {
+  from_symbol: string
+  from_path: string
+  callee_name: string
+  callee_expr: string
+  call_path: string
+  call_line: number
+}
+
+export interface TraceStep {
+  hop: number
+  node: TraceNode
+  edge: TraceEdge | null
+  note: string
+}
+
+export interface TraceResult {
+  start: {
+    name: string
+    qualified_name: string
+    path: string
+    start_line: number
+    end_line: number
+    kind: string
+    signature: string
+  }
+  direction: 'downstream' | 'upstream'
+  steps: TraceStep[]
+  edges: TraceEdge[]
+  possible_branches: TraceBranch[]
+  truncated: boolean
+  mermaid: string
+  cached: boolean
+}

@@ -122,6 +122,25 @@ async def health_check(timeout: float = 3.0) -> bool:
         return False
 
 
+async def authorized_check(timeout: float = 3.0) -> bool:
+    """Verify the server accepts our API key, not merely that it is alive.
+
+    ``/health`` is unauthenticated, so a llama-server left over from another
+    CodeReader instance answers it while every inference request 401s. The
+    tokenizer endpoint requires the key, which makes it a cheap liveness-plus-
+    identity probe.
+    """
+    try:
+        await count_tokens("ok")
+        return True
+    except (httpx.HTTPError, RuntimeError, ValueError):
+        return False
+
+
+async def ready_for_generation() -> bool:
+    return await health_check() and await authorized_check()
+
+
 async def count_tokens(content: str) -> int:
     """Count tokens with the tokenizer loaded by the active llama-server."""
     if not content:

@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 APP_NAME = "CodeReader"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.3.0"
 
 
 class LlamaSettings(BaseModel):
@@ -99,12 +99,33 @@ class AgentSettings(BaseModel):
     no_progress_limit: int = Field(2, ge=1, le=4)
     wall_time_seconds: int = Field(180, ge=10, le=600)
     repo_map_tokens: int = Field(900, ge=128, le=4096)
+    evidence_tokens: int = Field(6500, ge=1024, le=65_536)
     tool_result_tokens: int = Field(1200, ge=128, le=4096)
     tool_step_tokens: int = Field(3200, ge=256, le=8192)
     context_soft_ratio: float = Field(0.75, ge=0.5, le=0.9)
     context_hard_ratio: float = Field(0.90, ge=0.7, le=0.98)
     session_ttl_minutes: int = Field(120, ge=5, le=1440)
     max_sessions: int = Field(64, ge=1, le=512)
+
+
+class BriefingSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    top_files: int = Field(24, ge=4, le=64)
+    max_modules: int = Field(12, ge=2, le=24)
+    file_summary_max_tokens: int = Field(160, ge=64, le=2048)
+    module_summary_max_tokens: int = Field(240, ge=64, le=2048)
+    project_summary_max_tokens: int = Field(900, ge=128, le=4096)
+
+
+class TraceSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    depth: int = Field(4, ge=1, le=8)
+    branch_width: int = Field(6, ge=1, le=16)
+    max_nodes: int = Field(32, ge=4, le=96)
+    min_confidence: float = Field(0.9, ge=0.45, le=1.0)
+    narration_max_tokens: int = Field(700, ge=128, le=4096)
 
 
 class AppSettings(BaseModel):
@@ -115,6 +136,8 @@ class AppSettings(BaseModel):
     llama: LlamaSettings = Field(default_factory=LlamaSettings)
     explain: ExplainSettings = Field(default_factory=ExplainSettings)
     agent: AgentSettings = Field(default_factory=AgentSettings)
+    briefing: BriefingSettings = Field(default_factory=BriefingSettings)
+    trace: TraceSettings = Field(default_factory=TraceSettings)
 
     @field_validator("app_host")
     @classmethod

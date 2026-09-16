@@ -179,6 +179,14 @@ export function projectExportUrl(projectId: string, relativePath: string): strin
   return `/api/projects/${encodeURIComponent(projectId)}/export/${encodeRelativePath(relativePath)}`
 }
 
+export function projectBriefingUrl(projectId: string): string {
+  return `/api/projects/${encodeURIComponent(projectId)}/briefing`
+}
+
+export function projectBriefingExportUrl(projectId: string): string {
+  return `/api/projects/${encodeURIComponent(projectId)}/briefing/export`
+}
+
 export function projectSearchUrl(
   projectId: string,
   query: string,
