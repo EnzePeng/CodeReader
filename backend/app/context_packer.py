@@ -15,6 +15,16 @@ _RELATION_PRIORITY = {
 }
 
 
+def _priority(item: Evidence) -> tuple:
+    # Fault locations and test contracts must survive a crowded diagnostic
+    # context. Ordinary questions retain their existing relation ordering.
+    diagnostic = (0 if item.metadata.get("traceback") else
+                  1 if item.metadata.get("diagnostic_seed") else
+                  2 if item.metadata.get("diagnostic_test") else 3)
+    return (diagnostic, _RELATION_PRIORITY.get(item.relation, 99),
+            -float(item.score), item.path.casefold(), item.start_line)
+
+
 @dataclass(frozen=True)
 class PackedContext:
     text: str
@@ -102,12 +112,7 @@ class ContextPacker:
         available = max(0, self.context_window_tokens - reserve_requested)
         ordered = sorted(
             self._fragments(evidence),
-            key=lambda item: (
-                _RELATION_PRIORITY.get(item.relation, 99),
-                -float(item.score),
-                item.path.casefold(),
-                item.start_line,
-            ),
+            key=_priority,
         )
 
         selected: List[Evidence] = []
@@ -156,12 +161,7 @@ class ContextPacker:
         available = max(0, self.context_window_tokens - reserve_requested)
         ordered = sorted(
             self._fragments(evidence),
-            key=lambda item: (
-                _RELATION_PRIORITY.get(item.relation, 99),
-                -float(item.score),
-                item.path.casefold(),
-                item.start_line,
-            ),
+            key=_priority,
         )
         selected: List[Evidence] = []
         omitted: List[Evidence] = []

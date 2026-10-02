@@ -33,7 +33,7 @@ from .config import (
 from .context_broker import ContextBroker
 from .context_packer import ContextPacker
 from .conversation import ConversationStore
-from .diagnosis import DIAGNOSIS_INSTRUCTIONS, diagnostic_context
+from .diagnosis import diagnostic_context, diagnostic_contract_note, reviewed_diagnosis
 from .diagnostics import diagnostics
 from .exploration import TOOL_SCHEMA_VERSION, ExplorationRequest, ReadOnlyExplorer
 from .projects import registry as project_registry
@@ -1437,7 +1437,7 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
                 warnings.append("ResearchAgent 已禁用；将仅依据现有证据回答 unresolved")
 
             coverage_note = ""
-            if not context.sufficient and stop_reason not in {"sufficient"}:
+            if not context.sufficient and stop_reason not in {"sufficient", "diagnostic_review_complete"}:
                 coverage_note = (
                     "## 证据覆盖边界\n"
                     f"{context.reason}。只能陈述下方证据直接支持的事实；"
@@ -1462,7 +1462,7 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
                     if item.metadata.get("resolution") == "enclosing"
                 })
             target_note = ""
-            if target_lines:
+            if target_lines and body.mode != "debug":
                 target_note = (
                     "## 当前问题的精确目标\n"
                     + "\n".join(target_lines)
@@ -1472,7 +1472,7 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
             checkpoint = conversation.checkpoint
             generation_history = [] if context.direct_target else prior_history
             navigation_context = _join_context(
-                DIAGNOSIS_INSTRUCTIONS if body.mode == "debug" else "",
+                "\n".join(item for item in warnings if item.startswith("必需源码检查：")),
                 context.repository_map,
                 ("## 会话 checkpoint\n" + checkpoint) if checkpoint else "",
                 target_note,
@@ -1481,7 +1481,8 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
             base_msgs = explainer.build_chat_messages(
                 p.name, None, None, selection_range,
                 generation_history, body.question, language,
-                project_context=navigation_context, current_file_context="")
+                project_context=navigation_context, current_file_context="",
+                diagnostic=body.mode == "debug")
 
             llama_cfg = get_config()["llama"]
             output_reserve = int(cfg["chat_max_tokens"])
@@ -1504,7 +1505,7 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
             if base_tokens + output_reserve >= hard_limit:
                 warnings.append("上下文较小，已移除较旧的会话 checkpoint")
                 navigation_context = _join_context(
-                    DIAGNOSIS_INSTRUCTIONS if body.mode == "debug" else "",
+                    "\n".join(item for item in warnings if item.startswith("必需源码检查：")),
                     target_note,
                     coverage_note,
                 )
@@ -1512,7 +1513,8 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
                 base_msgs = explainer.build_chat_messages(
                     p.name, None, None, selection_range,
                     generation_history, body.question, language,
-                    project_context=navigation_context, current_file_context="")
+                    project_context=navigation_context, current_file_context="",
+                    diagnostic=body.mode == "debug")
 
             yield stream_sse(sequence, "status", {
                 "state": "reading", "message": "正在校验并装入源码 Evidence"})
@@ -1540,7 +1542,8 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
                 p.name, None, None, selection_range,
                 generation_history, body.question, language,
                 project_context=_join_context(navigation_context, evidence_prompt),
-                current_file_context="")
+                current_file_context="", diagnostic=body.mode == "debug",
+                answer_contract=diagnostic_contract_note(labelled) if body.mode == "debug" else "")
             input_tokens = await llm.count_message_tokens(msgs)
             if input_tokens + output_reserve > hard_limit:
                 trimmed = list(packed.evidence)
@@ -1548,11 +1551,14 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
                     trimmed.pop()
                     evidence_prompt = EvidenceCatalog.prompt_text(
                         catalog.add([item.to_dict() for item in trimmed]))
+                    labelled = catalog.add([item.to_dict() for item in trimmed])
                     msgs = explainer.build_chat_messages(
                         p.name, None, None, selection_range,
                         generation_history, body.question, language,
                         project_context=_join_context(navigation_context, evidence_prompt),
-                        current_file_context="")
+                        current_file_context="", diagnostic=body.mode == "debug",
+                        answer_contract=(diagnostic_contract_note(labelled)
+                                         if body.mode == "debug" else ""))
                     input_tokens = await llm.count_message_tokens(msgs)
                 if input_tokens + output_reserve > hard_limit:
                     raise RuntimeError("统一 token 总账本无法容纳当前问题和输出预留")
@@ -1561,12 +1567,18 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
             deterministic_items: List[Dict[str, Any]] = []
             deterministic_answer = ""
             deterministic_message = ""
-            if stop_reason == "unresolved_ambiguous" and body.mode != "debug":
+            if stop_reason == "unresolved_ambiguous":
                 deterministic_items = catalog.add([
                     item.to_dict() for item in evidence
                     if item.metadata.get("resolution") == "ambiguous_candidate"
                 ])
                 deterministic_answer = _ambiguous_answer(deterministic_items)
+                if body.mode == "debug":
+                    deterministic_answer += (
+                        "\n\n目前无法确认唯一根因或正确修复。请补充接收者对象的实际类型、"
+                        "构造/注入位置、失败输入与预期输出，再沿对应实现排查。"
+                        "验证时覆盖不同实现及原报错输入；本次没有运行程序或测试。"
+                    )
                 deterministic_message = "正在生成静态歧义的确定性答复"
             elif context.multi_hop and stop_reason == "sufficient":
                 deterministic_items = catalog.add([
@@ -1611,9 +1623,24 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
                 "state": "synthesizing", "message": "正在基于可验证代码证据生成回答"})
             citation_filter = CitationFilter(catalog.valid_ids)
             answer_parts: List[str] = []
-            async for piece in llm.stream_chat(
-                    msgs, max_tokens=cfg["chat_max_tokens"], task="chat",
-                    context_tokens=input_tokens):
+
+            async def answer_stream():
+                if body.mode == "debug":
+                    answer, review_warnings = await reviewed_diagnosis(
+                        msgs, labelled, int(cfg["chat_max_tokens"]), hard_limit - output_reserve,
+                        float(settings.agent.wall_time_seconds))
+                    warnings.extend(review_warnings)
+                    yield answer
+                else:
+                    async for text in llm.stream_chat(
+                            msgs, max_tokens=cfg["chat_max_tokens"], task="chat",
+                            context_tokens=input_tokens):
+                        yield text
+
+            if body.mode == "debug":
+                yield stream_sse(sequence, "status", {
+                    "state": "reviewing", "message": "正在核对修复建议与源码、测试契约是否一致"})
+            async for piece in answer_stream():
                 if await request.is_disconnected():
                     yield stream_sse(sequence, "cancelled", {
                         "reason": "client_disconnected"})

@@ -207,8 +207,13 @@ def build_chat_messages(display_name: str, overview: Optional[str],
                         selection_code: Optional[str], selection_range: Optional[str],
                         history: List[Dict[str, Any]], question: str,
                         language: str, project_context: str = "",
-                        current_file_context: str = "") -> List[Dict[str, str]]:
+                        current_file_context: str = "", diagnostic: bool = False,
+                        answer_contract: str = "") -> List[Dict[str, str]]:
     messages: List[Dict[str, str]] = [{"role": "system", "content": SYSTEM_CHAT}]
+    if diagnostic:
+        from .diagnosis import DIAGNOSIS_INSTRUCTIONS
+
+        messages[0]["content"] += "\n\n" + DIAGNOSIS_INSTRUCTIONS
     ctx_parts: List[str] = [f"当前正在阅读的文件：{display_name}"]
     if overview:
         ctx_parts.append(f"文件总览：{overview}")
@@ -233,7 +238,8 @@ def build_chat_messages(display_name: str, overview: Optional[str],
     for h in history[-8:]:
         if h.get("role") in ("user", "assistant") and h.get("content"):
             messages.append({"role": h["role"], "content": h["content"]})
-    messages.append({"role": "user", "content": question})
+    messages.append({"role": "user", "content": question
+                     + ("\n\n" + answer_contract if answer_contract else "")})
     return messages
 
 

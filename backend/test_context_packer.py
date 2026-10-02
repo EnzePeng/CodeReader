@@ -58,6 +58,18 @@ class ContextPackerTest(unittest.TestCase):
         self.assertEqual(["huge.py"], [item.path for item in packed.omitted])
         self.assertIn("省略", packed.warning)
 
+    def test_diagnostic_failure_and_contract_survive_unrelated_definitions(self) -> None:
+        from app.context_packer import ContextPacker
+
+        failure = self._evidence("worker.py", "label.strip()", "text", 0.5)
+        failure.metadata["traceback"] = True
+        contract = self._evidence("test_contract.py", "assert result == 'alice'", "text", 0.5)
+        contract.metadata["diagnostic_test"] = True
+        unrelated = self._evidence("unrelated.py", "x" * 180, "definition", 10.0)
+        packed = ContextPacker(len, 180, 0, 0, 0).pack([unrelated, contract, failure])
+        self.assertEqual({item.path for item in packed.evidence}, {"worker.py", "test_contract.py"})
+        self.assertEqual([item.path for item in packed.omitted], ["unrelated.py"])
+
     def test_async_packer_uses_model_token_counter(self) -> None:
         from app.context_packer import ContextPacker
 

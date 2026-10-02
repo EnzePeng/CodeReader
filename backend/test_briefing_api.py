@@ -125,6 +125,9 @@ class BriefingTraceAPIContractTest(unittest.TestCase):
                 mock.patch.object(llm, "count_message_tokens", side_effect=token_count), \
                 mock.patch("app.research_agent.probe_tool_protocol", return_value="json_schema"), \
                 mock.patch("app.research_agent.structured_complete", side_effect=decide), \
+                mock.patch.object(llm, "structured_complete", return_value={
+                    "verdict": "supported", "reason": "source reviewed", "required_change": "",
+                    "checks": []}), \
                 mock.patch.object(llm, "stream_chat", side_effect=stream):
             response = self.client.post("/api/chat", headers=self.headers, json={
                 "project_id": self.project_id, "mode": "debug",

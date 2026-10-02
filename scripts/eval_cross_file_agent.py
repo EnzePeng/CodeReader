@@ -113,14 +113,16 @@ class CodeReaderClient:
     def chat(
         self,
         project_id: str,
-        relative_path: str,
+        relative_path: Optional[str],
         question: str,
         conversation_id: Optional[str] = None,
+        mode: str = "ask",
     ) -> ChatResult:
         body: Dict[str, Any] = {
             "project_id": project_id,
             "relative_path": relative_path,
             "question": question,
+            "mode": mode,
         }
         if conversation_id:
             body["conversation_id"] = conversation_id
