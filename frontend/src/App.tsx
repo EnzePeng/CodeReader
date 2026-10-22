@@ -8,6 +8,9 @@ import ChatDrawer from './components/ChatDrawer'
 import TracePanel from './components/TracePanel'
 import QuickOpen, { QuickOpenMode } from './components/QuickOpen'
 import SelectionActions from './components/SelectionActions'
+import WelcomeStudio from './components/WelcomeStudio'
+import StudioIcon from './components/StudioIcon'
+import ShortcutDialog from './components/ShortcutDialog'
 import { createDeltaBatch } from './deltaBatch'
 import { normalizeScope, resolveEventScope } from './scope'
 import {
@@ -37,7 +40,9 @@ const CodePane = lazy(() => import('./components/CodePane'))
 const BriefingPanel = lazy(() => import('./components/BriefingPanel'))
 
 function storedPanelRatio(): number {
-  const value = Number(readStored(PANEL_RATIO_KEY))
+  const stored = readStored(PANEL_RATIO_KEY)
+  if (!stored) return 0.42
+  const value = Number(stored)
   return Number.isFinite(value) ? Math.min(0.6, Math.max(0.25, value)) : 0.42
 }
 
@@ -124,6 +129,8 @@ export default function App() {
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(storedWorkspaceMode)
   const [panelRatio, setPanelRatio] = useState(storedPanelRatio)
   const [toast, setToast] = useState('')
+  const [homeVisible, setHomeVisible] = useState(true)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
 
   const [quickOpen, setQuickOpen] = useState<{
     open: boolean
@@ -554,6 +561,7 @@ export default function App() {
       const session = normalizeProject(value, path)
       projectRef.current = session
       setProjectState(previous => resolveResource(previous, session))
+      setHomeVisible(true)
       setSideTab('files')
       setSidebarOpen(viewport !== 'wide')
     } catch (error) {
@@ -601,6 +609,7 @@ export default function App() {
       fileRef.current = nextFile
       setFileState(previous => resolveResource(previous, nextFile))
       setStructureState(previous => resolveResource(previous, nextStructure))
+      setHomeVisible(false)
       const states: Record<string, SegState> = {}
       for (const meta of nextStructure.segments) {
         states[meta.id] = { meta, text: '', status: 'idle', cached: false, mode: null, error: null }
@@ -654,7 +663,8 @@ export default function App() {
     if (!fileInfo || !pendingReveal.current) return
     const range = pendingReveal.current
     const frame = window.requestAnimationFrame(() => {
-      codeApi.current?.revealRange(range.start, range.end)
+      if (!codeApi.current) return
+      codeApi.current.revealRange(range.start, range.end)
       pendingReveal.current = null
     })
     return () => window.cancelAnimationFrame(frame)
@@ -667,8 +677,9 @@ export default function App() {
     }
     const range = { start: Math.max(1, evidence.start_line), end: Math.max(evidence.start_line, evidence.end_line) }
     const revealCode = () => {
+      setHomeVisible(false)
       setMobileView('code')
-      if (window.innerWidth >= 900) setWorkspaceMode('split')
+      setWorkspaceMode('split')
     }
     if (fileRef.current?.relative_path === path) {
       codeApi.current?.revealRange(range.start, range.end)
@@ -745,6 +756,8 @@ export default function App() {
   }, [])
 
   const handleOutlineClick = useCallback((line: number) => {
+    setHomeVisible(false)
+    setWorkspaceMode('split')
     codeApi.current?.revealRange(line, line)
     handleEditorLineClick(line)
     setSidebarOpen(false)
@@ -753,6 +766,7 @@ export default function App() {
 
   const changeWorkspaceMode = useCallback((mode: WorkspaceMode) => {
     setWorkspaceMode(mode)
+    setHomeVisible(false)
     const labels: Record<WorkspaceMode, string> = {
       code: '已切换到代码专注视图',
       split: '已切换到双栏视图',
@@ -845,7 +859,7 @@ export default function App() {
         {explainJob.message}
       </div>
 
-      <div className="workspace-toolbar">
+      <div className={`workspace-toolbar${homeVisible ? ' is-home' : ''}`}>
         <button className="btn-sm nav-toggle"
           onClick={() => viewport === 'wide'
             ? setSidebarCollapsed(value => !value)
@@ -869,7 +883,8 @@ export default function App() {
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8.5 5 5 5-5 5" /></svg>
           </button>
         </div>
-        {fileInfo && (
+        {homeVisible && <div className="workspace-location"><StudioIcon name="home" /><span>工作空间</span><span className="location-slash">/</span><strong>概览</strong></div>}
+        {!homeVisible && fileInfo && (
           <div className="workspace-breadcrumb" title={fileInfo.relative_path}>
             <span>{project?.name ?? '项目'}</span><i aria-hidden="true">/</i>
             <strong>{fileInfo.relative_path}</strong>
@@ -920,20 +935,32 @@ export default function App() {
         {viewport === 'narrow' && (
           <div className="mobile-view-tabs" role="tablist" aria-label="阅读视图">
             <button role="tab" aria-selected={mobileView === 'code'}
-              className={mobileView === 'code' ? 'active' : ''} onClick={() => setMobileView('code')}>代码</button>
+              className={mobileView === 'code' ? 'active' : ''} onClick={() => { setMobileView('code'); setWorkspaceMode('split') }}>代码</button>
             <button role="tab" aria-selected={mobileView === 'explain'}
-              className={mobileView === 'explain' ? 'active' : ''} onClick={() => setMobileView('explain')}>解读</button>
+              className={mobileView === 'explain' ? 'active' : ''} onClick={() => { setMobileView('explain'); setWorkspaceMode('split') }}>解读</button>
           </div>
         )}
       </div>
 
-      <div className={`main mode-${workspaceMode}${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${!fileInfo ? ' no-file' : ''}`}>
+      <div className={`main mode-${homeVisible ? 'split' : workspaceMode}${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${!fileInfo || homeVisible ? ' no-file' : ''}`}>
         {sidebarOpen && viewport !== 'wide' && (
           <button className="sidebar-backdrop" onClick={() => setSidebarOpen(false)}
             aria-label="关闭项目导航" />
         )}
         <aside id="project-sidebar" className="sidebar" aria-label="项目导航"
-          aria-hidden={viewport === 'wide' && sidebarCollapsed}>
+          aria-hidden={!sidebarExpanded}>
+          <div className="studio-project">
+            <span className="project-avatar"><StudioIcon name="code" /></span>
+            <span><strong>{project?.name ?? '个人工作空间'}</strong><small>{project ? 'LOCAL PROJECT' : 'LOCAL WORKSPACE'}</small></span>
+            <span className="project-local-dot" title="本地工作空间" />
+          </div>
+          <nav className="studio-nav" aria-label="工作空间导航">
+            <button className={homeVisible ? 'active' : ''} onClick={() => { setHomeVisible(true); setSidebarOpen(false) }}><StudioIcon name="home" /><span>工作台</span><span className="nav-indicator" /></button>
+            <button disabled={!project} onClick={() => setQuickOpen({ open: true, mode: 'file' })}><StudioIcon name="search" /><span>搜索文件</span><kbd>Ctrl P</kbd></button>
+            <button disabled={!project} className={!homeVisible && workspaceMode === 'briefing' ? 'active' : ''} onClick={() => { changeWorkspaceMode('briefing'); setSidebarOpen(false) }}><StudioIcon name="layers" /><span>项目简报</span></button>
+            <button disabled={!project} onClick={() => { setChatOpen(true); setSidebarOpen(false) }}><StudioIcon name="spark" /><span>项目诊断</span></button>
+          </nav>
+          <div className="explorer-label"><span>EXPLORER</span><StudioIcon name="files" /></div>
           <div className="side-tabs" role="tablist" aria-label="项目导航类型">
             <button role="tab" aria-selected={sideTab === 'files'}
               className={sideTab === 'files' ? 'active' : ''} onClick={() => setSideTab('files')}>文件</button>
@@ -946,22 +973,26 @@ export default function App() {
                 ? <FileTree projectId={project.project_id} rootLabel={project.root}
                     currentFile={fileInfo?.relative_path ?? null}
                     onOpenFile={path => {
-                      if (viewport !== 'narrow') setWorkspaceMode('split')
+                      setWorkspaceMode('split')
                       void openFile(path)
                     }} />
-                : <div className="side-empty">请先在顶部打开一个项目目录</div>
+                : <div className="studio-empty-tree"><StudioIcon name="files" /><strong>等待打开项目</strong><p>连接你的代码目录，<br />从全局到细节，开始探索。</p><button className="btn-sm" onClick={() => document.querySelector<HTMLInputElement>('#project-path-input')?.focus()}>打开项目 <span>↗</span></button></div>
             ) : (
               structure
                 ? <Outline nodes={structure.outline} onJump={handleOutlineClick} />
                 : <div className="side-empty">打开文件后显示结构大纲</div>
             )}
           </div>
+          <div className="sidebar-bottom"><div className="local-note"><StudioIcon name="shield" /><span><strong>你的代码，只在本机</strong><small>本地运行 · 隐私优先</small></span></div>
+            <button className="shortcut-trigger" onClick={() => setShortcutsOpen(true)}><StudioIcon name="keyboard" /><span>键盘快捷键</span><kbd>?</kbd></button></div>
         </aside>
 
-        <section className={`code-area${viewport === 'narrow' && mobileView !== 'code' ? ' mobile-hidden' : ''}`}
+        <section className={`code-area${viewport === 'narrow' && mobileView !== 'code' && !homeVisible ? ' mobile-hidden' : ''}`}
           aria-label="源代码">
-          {fileInfo ? (
-            <>
+          {fileInfo && (
+            <div className="editor-workspace" style={homeVisible ? { display: 'none' } : undefined}>
+              <div className="editor-heading"><span className="editor-file"><StudioIcon name="code" />{fileInfo.name}<i /></span><span className="editor-readonly">只读</span></div>
+              <div className="editor-surface">
               <Suspense fallback={<div className="pane-loading" role="status">正在加载代码查看器…</div>}>
                 <CodePane
                   fileInfo={fileInfo}
@@ -972,8 +1003,17 @@ export default function App() {
                   onNavigateRequest={(kind, line, column) => { void requestNavigation(kind, line, column) }}
                   onHistoryRequest={navigateHistory}
                   apiRef={codeApi}
+                  onReady={() => {
+                    const range = pendingReveal.current
+                    if (range) {
+                      codeApi.current?.revealRange(range.start, range.end)
+                      pendingReveal.current = null
+                    }
+                  }}
                 />
               </Suspense>
+              </div>
+              <div className="editor-footer"><span>{fileInfo.language}</span><span>{fileInfo.line_count} 行</span><span>{fileInfo.encoding}</span><span>源码视图</span></div>
               {fileState.phase === 'loading' && <div className="pane-loading" role="status">正在打开文件…</div>}
               <SelectionActions
                 selection={selection}
@@ -994,44 +1034,18 @@ export default function App() {
                 }}
                 onDismiss={() => codeApi.current?.clearSelection()}
               />
-            </>
-          ) : (
-            <div className="welcome">
-              <div className="welcome-kicker">LOCAL CODE INTELLIGENCE</div>
-              <div className="welcome-art" aria-hidden="true"><i /><i /><i /></div>
-              <h1>{project ? `从 ${project.name} 开始阅读` : '把陌生代码变成可追溯的解释'}</h1>
-              <p className="welcome-lead">
-                {project
-                  ? '项目已就绪。直接描述问题或粘贴报错，自动追踪相关代码；也可以打开文件逐段阅读。'
-                  : 'CodeReader 在本机连接源代码、结构大纲与中文解读，让每个结论都能回到具体行。'}
-              </p>
-              <div className="welcome-actions">
-                {project ? (
-                  <>
-                    <button className="btn-primary" onClick={() => setChatOpen(true)}>开始项目诊断</button>
-                    <button className="btn-ghost" onClick={() => setQuickOpen({ open: true, mode: 'file' })}>
-                      打开文件 <kbd>Ctrl P</kbd>
-                    </button>
-                  </>
-                ) : (
-                  <button className="btn-primary"
-                    onClick={() => document.querySelector<HTMLInputElement>('#project-path-input')?.focus()}>
-                    选择项目目录
-                  </button>
-                )}
-                <span>代码内容与解读缓存均保留在本机</span>
-              </div>
-              <ol className="welcome-guide">
-                <li><strong>01</strong><span>打开项目与文件</span></li>
-                <li><strong>02</strong><span>选择代码或生成解读</span></li>
-                <li><strong>03</strong><span>追问并回到证据行</span></li>
-              </ol>
-              {projectState.phase === 'loading' && <p role="status">正在打开项目…</p>}
             </div>
+          )}
+          {(!fileInfo || homeVisible) && (
+            <WelcomeStudio project={project} loading={projectState.phase === 'loading'}
+              onOpenProject={() => document.querySelector<HTMLInputElement>('#project-path-input')?.focus()}
+              onOpenFile={() => setQuickOpen({ open: true, mode: 'file' })}
+              onBriefing={() => changeWorkspaceMode('briefing')}
+              onDiagnose={() => setChatOpen(true)} />
           )}
         </section>
 
-        {workspaceMode === 'briefing' && project && (
+        {!homeVisible && workspaceMode === 'briefing' && project && (
           <section className="briefing-area" aria-label="项目简报">
             <Suspense fallback={<div className="pane-loading" role="status">正在加载项目简报…</div>}>
               <BriefingPanel
@@ -1043,7 +1057,7 @@ export default function App() {
           </section>
         )}
 
-        {viewport !== 'narrow' && fileInfo && workspaceMode === 'split' && (
+        {!homeVisible && viewport !== 'narrow' && fileInfo && workspaceMode === 'split' && (
           <div className="divider" onMouseDown={onDragDivider} role="separator" tabIndex={0}
             aria-label="调整代码与解读区域宽度" aria-orientation="vertical"
             aria-valuemin={25} aria-valuemax={60} aria-valuenow={Math.round(panelRatio * 100)}
@@ -1097,6 +1111,8 @@ export default function App() {
         </section>
       </div>
 
+      <footer className="studio-statusbar"><span><i className={ready ? 'ready' : ''} />{ready ? '本地引擎就绪' : '本地工作空间'}</span><span className="statusbar-project">{project?.name ?? '尚未打开项目'}</span><span className="statusbar-end"><StudioIcon name="shield" /> LOCAL-FIRST <i /> CODE READER</span></footer>
+
       <ChatDrawer
         open={chatOpen}
         onToggle={() => setChatOpen(value => !value)}
@@ -1128,6 +1144,7 @@ export default function App() {
         onSelect={evidence => { void openEvidence(evidence) }}
       />
 
+      {shortcutsOpen && <ShortcutDialog onClose={() => setShortcutsOpen(false)} />}
       {toast && <div className="toast" role="status" aria-live="polite">{toast}</div>}
     </div>
   )

@@ -4,6 +4,7 @@ import { useDialogFocus } from '../hooks'
 import { Evidence } from '../types'
 
 export type QuickOpenMode = 'file' | 'symbol' | 'results'
+const EMPTY_RESULTS: Evidence[] = []
 
 interface Props {
   open: boolean
@@ -28,7 +29,7 @@ function normalizeEvidence(value: unknown): Evidence[] {
 }
 
 export default function QuickOpen({
-  open, mode, projectId, title, presetResults = [], onClose, onSelect,
+  open, mode, projectId, title, presetResults = EMPTY_RESULTS, onClose, onSelect,
 }: Props) {
   const dialogRef = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')

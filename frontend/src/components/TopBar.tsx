@@ -3,6 +3,11 @@ import { getJSON, postJSON, encodePath } from '../api'
 import { useDialogFocus } from '../hooks'
 import { BrowseResult, Health } from '../types'
 import ModelSettingsDialog from './ModelSettingsDialog'
+import './TopBar.css'
+
+function FolderIcon({ className = '' }: { className?: string }) {
+  return <svg className={className} width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3V7Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /><path d="M3 10h18" stroke="currentColor" strokeWidth="1.5" /></svg>
+}
 
 interface ModelItem { name: string; size_gb: number | null }
 
@@ -60,15 +65,15 @@ function FolderPicker({ onSelect, onClose }: { onSelect: (p: string) => void; on
   }
 
   return (
-    <div className="modal-mask" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
-      <div ref={dialogRef} className="modal" role="dialog" aria-modal="true"
+    <div className="modal-mask studio-picker-mask" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
+      <div ref={dialogRef} className="modal studio-picker" role="dialog" aria-modal="true"
         aria-labelledby="folder-picker-title" tabIndex={-1}>
         <div className="modal-head">
-          <span id="folder-picker-title">选择项目目录</span>
+          <div><span className="picker-eyebrow">YOUR WORKSPACE</span><span id="folder-picker-title">选择项目目录</span></div>
           <button className="btn-ghost" onClick={onClose} aria-label="关闭目录选择器">×</button>
         </div>
         <div className="picker-path">
-          <button className="btn-sm" onClick={goUp} disabled={!current}>上级</button>
+          <button className="btn-sm" onClick={goUp} disabled={!current}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 10 6-6 6 6M12 4v16" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>上级</button>
           <span className="picker-current">{current || '请选择磁盘'}</span>
         </div>
         {err && <div className="picker-err" role="alert">{err}</div>}
@@ -77,21 +82,22 @@ function FolderPicker({ onSelect, onClose }: { onSelect: (p: string) => void; on
           {!current
             ? drives.map(d => (
               <button key={d} className="picker-item" role="listitem" onClick={() => setCurrent(d)}>
-                <span className="chip chip-dir">盘</span>{d}
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3" stroke="currentColor" strokeWidth="1.5" /><path d="M4 14h16M8 17h1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg><span>{d}</span><span className="picker-item-meta">本地磁盘</span>
               </button>
             ))
             : dirs.map(d => (
               <button key={d} className="picker-item" role="listitem"
                 onClick={() => setCurrent(current.endsWith('\\') ? current + d : current + '\\' + d)}>
-                <span className="chip chip-dir">目录</span>{d}
+                <FolderIcon /><span>{d}</span><span className="picker-item-chevron" aria-hidden="true">›</span>
               </button>
             ))}
           {current && dirs.length === 0 && !err && !loading && <div className="side-empty">没有子目录</div>}
         </div>
         <div className="modal-foot">
+          <button className="btn-sm" onClick={onClose}>取消</button>
           <button className="btn-primary" disabled={!current}
             onClick={() => current && onSelect(current)}>
-            选用当前目录
+            打开此项目
           </button>
         </div>
       </div>
@@ -187,12 +193,12 @@ export default function TopBar({ health, projectRoot, onOpenProject, onRefreshHe
   const pendingSwitch = !!pendingModel && pendingModel !== health?.model
   const loadingModel = pendingModel ?? health?.model
   const statusClass = !health
-    ? 'busy'
+    ? 'offline'
     : pendingSwitch
       ? 'busy'
       : st?.ready ? 'ok' : st?.phase === 'error' ? 'err' : 'busy'
   const statusText = !health
-    ? '正在连接后端…'
+    ? '本地服务未连接'
     : pendingSwitch
       ? `模型加载中… · ${pendingModel}`
       : st?.ready
@@ -202,28 +208,33 @@ export default function TopBar({ health, projectRoot, onOpenProject, onRefreshHe
           : loadingModel ? `模型加载中… · ${loadingModel}` : '模型加载中…'
 
   return (
-    <header className="topbar">
+    <header className="topbar studio-topbar">
       <div className="brand">
-        <span className="brand-mark">CR</span>
-        CodeReader
-        <span className="brand-sub">离线代码解读</span>
+        <span className="brand-mark" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 28 28" fill="none"><path d="M12 7H8a4 4 0 0 0-4 4v6a4 4 0 0 0 4 4h4M15 21V7h5a4 4 0 0 1 0 8h-5m4 0 5 6" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" /></svg></span>
+        <span className="brand-name">CodeReader</span>
+        <span className="brand-local">LOCAL</span>
       </div>
       <div className="proj-open">
-        <input
-          id="project-path-input"
-          value={input}
-          placeholder="输入项目目录，如 D:\work\my-project"
-          onChange={e => setInput(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter') tryOpen(input) }}
-          disabled={opening}
-        />
-        <button className="btn-sm" onClick={() => setShowPicker(true)} disabled={opening}>浏览…</button>
-        <button className="btn-primary" onClick={() => tryOpen(input)} disabled={opening}>
-          {opening ? '打开中…' : '打开'}
+        <div className="project-path-control">
+          <FolderIcon className="project-path-icon" />
+          <input
+            id="project-path-input"
+            aria-label="项目目录路径"
+            value={input}
+            placeholder="输入项目路径…"
+            onChange={e => setInput(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter') tryOpen(input) }}
+            disabled={opening}
+          />
+          <button className="project-browse" onClick={() => setShowPicker(true)} disabled={opening} aria-label="浏览项目目录" title="浏览项目目录">浏览</button>
+        </div>
+        <button className="btn-primary project-open-button" onClick={() => tryOpen(input)} disabled={opening || !input.trim()}>
+          <span>{opening ? '打开中…' : '打开项目'}</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button>
         {recents.length > 0 && (
           <select
             className="recents"
+            aria-label="最近打开的项目"
             value=""
             onChange={e => { if (e.target.value) tryOpen(e.target.value) }}
           >
@@ -233,9 +244,11 @@ export default function TopBar({ health, projectRoot, onOpenProject, onRefreshHe
         )}
         {err && <span className="topbar-err" role="alert">{err}</span>}
       </div>
+      <div className="topbar-utilities">
       {models.length > 1 && (
         <select
           className="recents model-select"
+          aria-label="当前模型"
           value={pendingModel ?? health?.model ?? ''}
           disabled={switching || (!!health && !st?.ready && st?.phase !== 'error')}
           onChange={e => switchModel(e.target.value)}
@@ -251,6 +264,7 @@ export default function TopBar({ health, projectRoot, onOpenProject, onRefreshHe
       {health?.thinking?.supported && (
         <button
           className={`think-toggle${health.thinking.enabled ? ' on' : ''}`}
+          aria-pressed={health.thinking.enabled}
           disabled={togglingThink || switching}
           onClick={toggleThinking}
           title={health.thinking.enabled
@@ -262,10 +276,11 @@ export default function TopBar({ health, projectRoot, onOpenProject, onRefreshHe
       )}
       <button className="model-settings-button" onClick={() => setShowModelSettings(true)}
         aria-label="打开模型参数设置" title="模型参数与硬件推荐">
-        <span aria-hidden="true">⚙</span><span className="model-settings-button-label">参数</span>
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m9.5 3-.6 2.3-2 .9-2.2-.6-2.5 4.3 1.6 1.7v2.3l-1.6 1.6 2.5 4.3 2.2-.5 2 .9.6 2.2h5l.6-2.2 2-.9 2.2.5 2.5-4.3-1.6-1.6v-2.3l1.6-1.7-2.5-4.3-2.2.6-2-.9-.6-2.3h-5Z" stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round" /><circle cx="12" cy="12.8" r="3" stroke="currentColor" strokeWidth="1.35" /></svg><span className="model-settings-button-label">设置</span>
       </button>
-      <div className={`status-pill ${statusClass}`} title={st?.detail || ''}>
-        <span className="dot" />{statusText}
+      <div className={`status-pill ${statusClass}`} title={st?.detail || statusText} role="status">
+        <span className="dot" aria-hidden="true" /><span className="status-label">{statusText}</span>
+      </div>
       </div>
       {showPicker && (
         <FolderPicker

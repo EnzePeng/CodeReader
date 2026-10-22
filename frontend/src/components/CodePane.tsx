@@ -32,11 +32,12 @@ interface Props {
   onNavigateRequest?: (kind: 'definition' | 'references', line: number, column: number) => void
   onHistoryRequest?: (direction: -1 | 1) => void
   apiRef: MutableRefObject<CodePaneApi | null>
+  onReady?: () => void
 }
 
 export default function CodePane({
   fileInfo, activeRange, onLineClick, onSelection, onCursorPosition,
-  onNavigateRequest, onHistoryRequest, apiRef,
+  onNavigateRequest, onHistoryRequest, apiRef, onReady,
 }: Props) {
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
   const decorRef = useRef<monaco.editor.IEditorDecorationsCollection | null>(null)
@@ -106,7 +107,10 @@ export default function CodePane({
         event.preventDefault(); cbRef.current.onHistoryRequest?.(1)
       }
     })
+    onReady?.()
   }
+
+  useEffect(() => () => { apiRef.current = null }, [apiRef])
 
   useEffect(() => {
     const dc = decorRef.current
@@ -136,10 +140,10 @@ export default function CodePane({
         readOnly: true,
         domReadOnly: true,
         fontSize: 13,
-        lineHeight: 20,
+        lineHeight: 23,
         fontFamily: "'Cascadia Code', 'Cascadia Mono', Consolas, 'Courier New', monospace",
         fontLigatures: true,
-        padding: { top: 8 },
+        padding: { top: 18, bottom: 18 },
         minimap: { enabled: true, renderCharacters: false, maxColumn: 80 },
         scrollBeyondLastLine: false,
         renderLineHighlight: 'all',

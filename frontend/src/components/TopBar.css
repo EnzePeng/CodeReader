@@ -1,0 +1,99 @@
+.studio-topbar {
+  height: 66px;
+  gap: 28px;
+  padding: 0 24px;
+  background: #111411;
+  border-bottom: 1px solid #2a3029;
+  position: relative;
+  z-index: 20;
+}
+
+.studio-topbar .brand { gap: 10px; color: #ecf0e8; font-size: 17px; letter-spacing: -.6px; }
+.studio-topbar .brand-mark { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 9px; color: #c4f58a; background: #283521; border: 1px solid #415335; }
+.studio-topbar .brand-name { font-weight: 650; }
+.studio-topbar .brand-local { margin-left: 2px; padding: 3px 5px; border: 1px solid #3b4335; border-radius: 4px; color: #99ac88; font: 9px/1.2 var(--font-mono, monospace); letter-spacing: 1px; }
+.studio-topbar .proj-open { gap: 8px; position: relative; max-width: 660px; }
+.studio-topbar .project-path-control { display: flex; align-items: center; flex: 1; min-width: 80px; height: 35px; padding-left: 11px; border: 1px solid #30372e; border-radius: 7px; background: #191e18; transition: border-color .18s, background .18s; }
+.studio-topbar .project-path-control:focus-within { border-color: #849f68; background: #1b211a; }
+.studio-topbar .project-path-icon { flex-shrink: 0; color: #8e9d83; }
+.studio-topbar .proj-open input { width: 100%; min-width: 30px; height: 33px; padding: 0 10px; flex: 1; border: 0; background: transparent; border-radius: 0; box-shadow: none; color: #dce4d6; font-size: 12px; }
+.studio-topbar .proj-open input::placeholder { color: #87917f; }
+.studio-topbar .proj-open input:focus { border: 0; box-shadow: none; }
+.studio-topbar .project-browse { flex-shrink: 0; padding: 0 10px; height: 23px; margin-right: 5px; border: 0; border-left: 1px solid #343d2e; background: none; color: #aab8a0; cursor: pointer; font-size: 11px; }
+.studio-topbar .project-browse:hover:not(:disabled) { color: #d7efc3; }
+.studio-topbar .project-open-button { display: inline-flex; align-items: center; justify-content: center; gap: 10px; height: 35px; padding: 0 14px; border: 1px solid #b1d88a; border-radius: 7px; background: #c4f58a; color: #25321b; font-size: 12px; font-weight: 600; white-space: nowrap; box-shadow: 0 1px 0 #e0ffc3 inset; }
+.studio-topbar .project-open-button:hover:not(:disabled) { background: #d0fc9c; border-color: #d0fc9c; box-shadow: 0 0 20px #c4f58a12; }
+.studio-topbar .project-open-button:disabled { opacity: .4; }
+.studio-topbar .recents { display: block; height: 35px; max-width: 115px; border-color: #30372e; border-radius: 7px; background-color: #191e18; color: #a7b19e; font-size: 11px; }
+.studio-topbar .recents:focus-visible { border-color: #a8ce81; box-shadow: 0 0 0 3px #c4f58a12; }
+.studio-topbar .recents option { color: #dce4d6; background: #191e18; }
+.studio-topbar .topbar-utilities { display: flex; align-items: center; justify-content: flex-end; gap: 12px; flex-shrink: 0; margin-left: auto; min-width: 0; }
+.studio-topbar .model-select { max-width: 170px; }
+.studio-topbar .model-settings-button { height: 33px; gap: 7px; padding: 0 8px; border: 1px solid transparent; background: transparent; color: #9aa593; font-size: 11px; }
+.studio-topbar .model-settings-button:hover { border-color: #30372e; color: #e0e8d9; background: #1b2119; }
+.studio-topbar .think-toggle { display: inline-flex; height: 33px; border-color: #30372e; background: #191e18; color: #9aa593; font-size: 11px; }
+.studio-topbar .think-toggle.on { border-color: #5e7548; color: #c4f58a; }
+.studio-topbar .think-toggle.on .think-dot { background: #c4f58a; box-shadow: none; }
+.studio-topbar .status-pill { max-width: 220px; height: 27px; gap: 8px; padding: 0 0 0 15px; border: 0; border-left: 1px solid #30372e; border-radius: 0; background: transparent; color: #a1ad98; font-size: 11px; }
+.studio-topbar .status-label { overflow: hidden; text-overflow: ellipsis; }
+.studio-topbar .status-pill .dot { width: 6px; height: 6px; flex: 0 0 6px; }
+.studio-topbar .status-pill.offline .dot { background: #7d8975; box-shadow: 0 0 0 3px #7d897511; }
+.studio-topbar .status-pill.ok .dot { background: #c4f58a; box-shadow: 0 0 0 3px #c4f58a12; }
+.studio-topbar .topbar-err { position: absolute; top: calc(100% + 8px); left: 0; z-index: 10; max-width: min(600px, calc(100vw - 48px)); padding: 10px 13px; border: 1px solid #734a42; border-radius: 7px; background: #2e201d; color: #efb7a5; box-shadow: 0 8px 28px #0005; }
+.studio-topbar button:focus-visible { outline: 2px solid #c4f58a; outline-offset: 3px; }
+
+.studio-topbar .studio-picker-mask { background: #050804ba; backdrop-filter: blur(10px); }
+.studio-topbar .studio-picker { width: min(560px, calc(100vw - 32px)); max-height: min(76vh, 660px); border: 1px solid #3b4734; border-radius: 15px; background: #171d16; box-shadow: 0 35px 100px #0008; overflow: hidden; }
+.studio-topbar .studio-picker .modal-head { padding: 22px 24px 20px; border-color: #30382b; color: #ebf0e6; }
+.studio-topbar .picker-eyebrow { display: block; margin-bottom: 8px; color: #9aaa8a; font: 9px/1 var(--font-mono, monospace); letter-spacing: 2px; }
+.studio-topbar .studio-picker #folder-picker-title { display: block; font-size: 20px; letter-spacing: -.3px; }
+.studio-topbar .studio-picker .btn-ghost { color: #afbaa6; }
+.studio-topbar .studio-picker .picker-path { gap: 13px; padding: 14px 24px; border-color: #30382b; }
+.studio-topbar .studio-picker .picker-path .btn-sm { display: inline-flex; align-items: center; gap: 6px; height: 30px; background: #21291d; color: #bdcbb1; border-color: #3b4734; }
+.studio-topbar .studio-picker .picker-current { color: #adba9f; font: 11px/1.6 var(--font-mono, monospace); white-space: nowrap; }
+.studio-topbar .studio-picker .picker-list { min-height: 240px; padding: 10px 14px; }
+.studio-topbar .studio-picker .picker-item { min-height: 42px; gap: 12px; padding: 10px; color: #d7e0cf; font-size: 13px; }
+.studio-topbar .studio-picker .picker-item > svg { flex-shrink: 0; color: #9bb287; }
+.studio-topbar .studio-picker .picker-item:hover { background: #27321f; }
+.studio-topbar .studio-picker .picker-item-meta { margin-left: auto; color: #7f8e74; font-size: 10px; }
+.studio-topbar .studio-picker .picker-item-chevron { margin-left: auto; color: #7f8e74; font-size: 21px; line-height: 1; }
+.studio-topbar .studio-picker .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 16px 24px; border-color: #30382b; background: #151a13; }
+.studio-topbar .studio-picker .modal-foot .btn-sm { background: #20271c; border-color: #3b4734; color: #b9c5ad; }
+.studio-topbar .studio-picker .modal-foot .btn-primary { background: #c4f58a; border-color: #c4f58a; color: #25321b; }
+
+@media (max-width: 1220px) {
+  .studio-topbar { gap: 20px; padding: 0 20px; }
+  .studio-topbar .brand-local { display: none; }
+  .studio-topbar .topbar-utilities { gap: 6px; }
+  .studio-topbar .model-select { max-width: 125px; }
+  .studio-topbar .status-pill { max-width: 150px; padding-left: 10px; }
+  .studio-topbar .model-settings-button-label { display: none; }
+}
+
+@media (max-width: 900px) {
+  .studio-topbar { gap: 15px; padding: 0 16px; }
+  .studio-topbar .brand { width: auto; overflow: visible; gap: 8px; font-size: 15px; }
+  .studio-topbar .brand-mark { width: 32px; height: 32px; }
+  .studio-topbar .proj-open { gap: 6px; }
+  .studio-topbar .project-open-button { padding: 0 10px; gap: 6px; }
+  .studio-topbar .project-open-button svg { display: none; }
+  .studio-topbar .proj-open > .recents { max-width: 95px; }
+  .studio-topbar .model-select { display: block; max-width: 110px; }
+  .studio-topbar .status-pill { width: 17px; max-width: 17px; gap: 0; padding-left: 10px; overflow: visible; }
+  .studio-topbar .status-label { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .studio-topbar .think-toggle { font-size: 10px; padding: 0 6px; }
+}
+
+@media (max-width: 600px) {
+  .studio-topbar { height: auto; min-height: 108px; flex-wrap: wrap; gap: 8px 12px; padding: 10px 14px; }
+  .studio-topbar .brand { order: 0; }
+  .studio-topbar .brand-local { display: block; }
+  .studio-topbar .topbar-utilities { order: 1; gap: 6px; }
+  .studio-topbar .proj-open { order: 2; flex: 1 1 100%; max-width: none; }
+  .studio-topbar .project-open-button svg { display: block; }
+  .studio-topbar .proj-open > .recents { display: none; }
+  .studio-topbar .model-select { max-width: 90px; height: 30px; }
+  .studio-topbar .think-toggle { display: none; }
+  .studio-topbar .model-settings-button { width: 28px; height: 28px; padding: 0; justify-content: center; }
+  .studio-topbar .status-pill { border-left: 0; width: 6px; padding-left: 0; }
+}
