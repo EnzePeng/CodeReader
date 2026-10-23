@@ -104,6 +104,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .editor-file svg { color: var(--accent); width: 15px; }
 .editor-file i { width: 5px; height: 5px; border-radius: 50%; background: var(--text-faint); margin-left: 8px; }
 .editor-readonly { margin-left: auto; padding: 2px 6px; font-size: 9px; border: 1px solid var(--border-hairline); color: var(--text-muted); border-radius: 4px; }
+.editor-file-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 11px var(--font-mono); color: var(--text-muted); }
+.workspace-notice { display: flex; align-items: center; gap: 10px; flex-shrink: 0; min-height: 36px; padding: 6px 20px; border-bottom: 1px solid var(--border-hairline); background: #1b2416; color: #c1d4ae; font-size: 11px; }
+.workspace-notice > svg { flex-shrink: 0; width: 15px; height: 15px; }
+.workspace-notice > span { flex: 1; }
+.workspace-notice > button { flex-shrink: 0; }
 .editor-surface { flex: 1; min-height: 0; }
 .editor-workspace { display: flex; flex-direction: column; flex: 1; min-height: 0; position: relative; }
 .editor-footer { height: 28px; display: flex; align-items: center; gap: 17px; padding: 0 18px; border-top: 1px solid var(--border-hairline); font: 10px var(--font-mono); color: var(--text-muted); flex-shrink: 0; }

@@ -10,6 +10,7 @@ import 'monaco-editor/esm/vs/basic-languages/sql/sql.contribution'
 import 'monaco-editor/esm/vs/basic-languages/shell/shell.contribution'
 import { FileInfo, LineRange } from '../types'
 import { registerCodeReaderTheme } from '../monacoTheme'
+import type { EditorViewState } from '../workspace'
 
 // 本组件本身由 React.lazy 延迟加载；只有真正打开文件时才下载 Monaco 代码块。
 ;(self as any).MonacoEnvironment = { getWorker: () => new editorWorker() }
@@ -21,10 +22,14 @@ export interface CodePaneApi {
   getPosition: () => { line: number; column: number }
   getSelectedText: () => string
   clearSelection: () => void
+  getViewState: () => EditorViewState
 }
 
 interface Props {
+  projectId: string
   fileInfo: FileInfo
+  initialView?: EditorViewState
+  onViewChange: (view: EditorViewState) => void
   activeRange: LineRange | null
   onLineClick: (line: number) => void
   onSelection: (range: LineRange | null) => void
@@ -36,22 +41,45 @@ interface Props {
 }
 
 export default function CodePane({
-  fileInfo, activeRange, onLineClick, onSelection, onCursorPosition,
+  projectId, fileInfo, initialView, onViewChange, activeRange, onLineClick, onSelection, onCursorPosition,
   onNavigateRequest, onHistoryRequest, apiRef, onReady,
 }: Props) {
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
   const decorRef = useRef<monaco.editor.IEditorDecorationsCollection | null>(null)
   // 用 ref 转发回调，避免 Monaco 事件闭包捕获旧值
-  const cbRef = useRef({ onLineClick, onSelection, onCursorPosition, onNavigateRequest, onHistoryRequest })
-  cbRef.current = { onLineClick, onSelection, onCursorPosition, onNavigateRequest, onHistoryRequest }
+  const cbRef = useRef({ onLineClick, onSelection, onCursorPosition, onNavigateRequest, onHistoryRequest, onViewChange, onReady })
+  cbRef.current = { onLineClick, onSelection, onCursorPosition, onNavigateRequest, onHistoryRequest, onViewChange, onReady }
+
+  const highlightRange = (range: LineRange | null) => {
+    decorRef.current?.set(range ? [{
+      range: new monaco.Range(range.start, 1, range.end, 1),
+      options: { isWholeLine: true, className: 'seg-active-line', linesDecorationsClassName: 'seg-active-gutter' },
+    }] : [])
+  }
 
   const handleMount = (editor: monaco.editor.IStandaloneCodeEditor) => {
     editorRef.current = editor
     decorRef.current = editor.createDecorationsCollection([])
+    const getViewState = (): EditorViewState => {
+      const selected = editor.getSelection() ?? new monaco.Selection(1, 1, 1, 1)
+      return { scrollTop: editor.getScrollTop(), scrollLeft: editor.getScrollLeft(), selection: {
+        startLineNumber: selected.selectionStartLineNumber, startColumn: selected.selectionStartColumn,
+        positionLineNumber: selected.positionLineNumber, positionColumn: selected.positionColumn,
+      } }
+    }
+    const publishView = () => {
+      const view = getViewState()
+      const selected = editor.getSelection()
+      cbRef.current.onViewChange(view)
+      cbRef.current.onCursorPosition(view.selection.positionLineNumber, view.selection.positionColumn)
+      cbRef.current.onSelection(selected && !selected.isEmpty()
+        ? { start: selected.startLineNumber, end: selected.endLineNumber } : null)
+    }
     apiRef.current = {
       revealRange: (s: number, e: number) => {
         editor.setSelection(new monaco.Range(s, 1, Math.max(s, e), 1))
         editor.revealRangeNearTop(new monaco.Range(s, 1, Math.max(s, e), 1), monaco.editor.ScrollType.Smooth)
+        publishView()
       },
       getPosition: () => {
         const position = editor.getPosition()
@@ -74,22 +102,22 @@ export default function CodePane({
             position.column,
           ))
         }
-        // Monaco 将程序化变更标记为 api，监听器会忽略它，因此在这里同步 React 状态。
-        cbRef.current.onSelection(null)
+        publishView()
       },
+      getViewState,
+    }
+    if (initialView) {
+      const saved = initialView.selection
+      editor.setSelection(new monaco.Selection(saved.startLineNumber, saved.startColumn, saved.positionLineNumber, saved.positionColumn))
+      editor.setScrollPosition({ scrollTop: initialView.scrollTop, scrollLeft: initialView.scrollLeft })
     }
     editor.onDidChangeCursorSelection(ev => {
+      publishView()
       if (ev.source === 'api') return
       const sel = ev.selection
-      cbRef.current.onCursorPosition(sel.positionLineNumber, sel.positionColumn)
-      const empty = sel.startLineNumber === sel.endLineNumber && sel.startColumn === sel.endColumn
-      if (empty) {
-        cbRef.current.onSelection(null)
-        cbRef.current.onLineClick(sel.startLineNumber)
-      } else {
-        cbRef.current.onSelection({ start: sel.startLineNumber, end: sel.endLineNumber })
-      }
+      if (sel.isEmpty()) cbRef.current.onLineClick(sel.startLineNumber)
     })
+    editor.onDidScrollChange(() => cbRef.current.onViewChange(getViewState()))
     editor.onKeyDown(event => {
       const position = editor.getPosition()
       if (!position) return
@@ -107,32 +135,22 @@ export default function CodePane({
         event.preventDefault(); cbRef.current.onHistoryRequest?.(1)
       }
     })
-    onReady?.()
+    publishView()
+    highlightRange(activeRange)
+    cbRef.current.onReady?.()
   }
 
   useEffect(() => () => { apiRef.current = null }, [apiRef])
 
   useEffect(() => {
-    const dc = decorRef.current
-    if (!dc) return
-    if (!activeRange) {
-      dc.set([])
-      return
-    }
-    dc.set([{
-      range: new monaco.Range(activeRange.start, 1, activeRange.end, 1),
-      options: {
-        isWholeLine: true,
-        className: 'seg-active-line',
-        linesDecorationsClassName: 'seg-active-gutter',
-      },
-    }])
-  }, [activeRange, fileInfo.path])
+    highlightRange(activeRange)
+  }, [activeRange, fileInfo.relative_path])
 
   return (
     <Editor
       height="100%"
-      path={fileInfo.relative_path}
+      path={`file:///${encodeURIComponent(projectId)}/${fileInfo.relative_path.split('/').map(encodeURIComponent).join('/')}`}
+      saveViewState={false}
       language={fileInfo.language}
       value={fileInfo.content}
       theme="codereader-dark"

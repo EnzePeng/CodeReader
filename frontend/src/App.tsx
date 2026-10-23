@@ -11,6 +11,7 @@ import SelectionActions from './components/SelectionActions'
 import WelcomeStudio from './components/WelcomeStudio'
 import StudioIcon from './components/StudioIcon'
 import ShortcutDialog from './components/ShortcutDialog'
+import FileTabs from './components/FileTabs'
 import { createDeltaBatch } from './deltaBatch'
 import { normalizeScope, resolveEventScope } from './scope'
 import {
@@ -22,6 +23,8 @@ import {
   reduceJobEnvelope, rejectResource, resolveResource, ResourceState,
 } from './state'
 import { readStored, writeStored } from './storage'
+import { clearWorkspace, readWorkspace, saveWorkspace, readRecentProjects, rememberProject, projectKey } from './workspace'
+import type { EditorViewState, WorkspaceTab } from './workspace'
 import {
   Evidence, ExplainMode, ExplainTarget, FileInfo, Health, IndexStatus, LineRange, ProjectSession,
   ScopeMode, SegState, Structure,
@@ -131,6 +134,22 @@ export default function App() {
   const [toast, setToast] = useState('')
   const [homeVisible, setHomeVisible] = useState(true)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [tabs, setTabs] = useState<WorkspaceTab[]>([])
+  const tabsRef = useRef<WorkspaceTab[]>([])
+  const [loadingPath, setLoadingPath] = useState<string | null>(null)
+  const loadingPathRef = useRef(loadingPath)
+  loadingPathRef.current = loadingPath
+  const [recentProjects, setRecentProjects] = useState(readRecentProjects)
+  const [savedWorkspace] = useState(readWorkspace)
+  const restoreCandidate = useRef(savedWorkspace)
+  const restoreAttempted = useRef(false)
+  const restoreInFlight = useRef(false)
+  const canPersist = useRef(!savedWorkspace)
+  const [restoreStatus, setRestoreStatus] = useState<'pending' | 'restoring' | 'error' | 'idle'>(savedWorkspace ? 'pending' : 'idle')
+  const [workspaceNotice, setWorkspaceNotice] = useState('')
+  const persistTimer = useRef<number | undefined>(undefined)
+  const viewFlags = useRef({ homeVisible, mobileView })
+  viewFlags.current = { homeVisible, mobileView }
 
   const [quickOpen, setQuickOpen] = useState<{
     open: boolean
@@ -172,6 +191,47 @@ export default function App() {
   const structure = structureState.data
   const explaining = explainJob.phase === 'running'
   const ready = !!health?.llama.ready
+
+  const updateTabs = useCallback((next: WorkspaceTab[]) => {
+    tabsRef.current = next
+    setTabs(next)
+  }, [])
+
+  const persistWorkspace = useCallback(() => {
+    const current = projectRef.current
+    if (!current || !canPersist.current || restoreInFlight.current) return
+    saveWorkspace({ version: 1, root: current.root, tabs: tabsRef.current,
+      activePath: fileRef.current?.relative_path ?? null, ...viewFlags.current })
+  }, [])
+
+  const schedulePersist = useCallback(() => {
+    window.clearTimeout(persistTimer.current)
+    persistTimer.current = window.setTimeout(persistWorkspace, 250)
+  }, [persistWorkspace])
+
+  const saveEditorView = useCallback((path: string, view: EditorViewState) => {
+    tabsRef.current = tabsRef.current.map(tab => tab.path === path ? { ...tab, view } : tab)
+    schedulePersist()
+  }, [schedulePersist])
+
+  const captureEditorView = useCallback(() => {
+    const current = fileRef.current
+    if (current && codeApi.current) saveEditorView(current.relative_path, codeApi.current.getViewState())
+  }, [saveEditorView])
+
+  useEffect(schedulePersist, [tabs, project?.project_id, fileInfo?.relative_path, homeVisible, mobileView, schedulePersist])
+
+  useEffect(() => {
+    const flush = () => { captureEditorView(); persistWorkspace() }
+    const onVisibility = () => { if (document.visibilityState === 'hidden') flush() }
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.clearTimeout(persistTimer.current)
+    }
+  }, [captureEditorView, persistWorkspace])
 
   useEffect(() => {
     writeStored(SIDEBAR_KEY, String(sidebarCollapsed))
@@ -272,7 +332,7 @@ export default function App() {
     modeArg?: ExplainMode,
   ) => {
     const currentProject = projectRef.current
-    if (!currentProject) return
+    if (!currentProject || restoreInFlight.current) return
     const safePath = safeRelativePath(relativePath)
     cancelExplain('已被新任务替换')
     const controller = new AbortController()
@@ -295,6 +355,7 @@ export default function App() {
       setEvidenceByScope(previous => ({ ...previous, [scope]: items }))
     }
     const deltaBatch = createDeltaBatch(chunks => {
+      if (controller.signal.aborted || requestKey !== explainJobRef.current.requestKey) return
       const overviewDelta = chunks.get('overview')
       if (overviewDelta) {
         setOverview(previous => ({ text: previous.text + overviewDelta, status: 'streaming' }))
@@ -531,8 +592,15 @@ export default function App() {
   }, [cancelExplain, startExplain])
 
   const resetWorkspace = useCallback(() => {
+    captureEditorView()
+    persistWorkspace()
+    canPersist.current = false
     cancelExplain('已切换项目')
     fileLoadSeq.current++
+    fileRef.current = null
+    pendingReveal.current = null
+    updateTabs([])
+    setLoadingPath(null)
     setFileState(idleResource())
     setStructureState(idleResource())
     setOverview({ text: '', status: 'idle' })
@@ -548,24 +616,47 @@ export default function App() {
     historyRef.current = []
     historyIndexRef.current = -1
     setHistoryVersion(value => value + 1)
-  }, [cancelExplain])
+  }, [cancelExplain, captureEditorView, persistWorkspace, updateTabs])
 
-  const openProject = useCallback(async (path: string) => {
+  const openProject = useCallback(async (path: string, restoring = false): Promise<ProjectSession | null> => {
+    if (!restoring) {
+      restoreAttempted.current = true
+      restoreInFlight.current = false
+      restoreCandidate.current = null
+      setRestoreStatus('idle')
+      setWorkspaceNotice('')
+      if (projectRef.current && projectKey(projectRef.current.root) === projectKey(path)) {
+        projectLoadSeq.current++
+        fileLoadSeq.current++
+        setLoadingPath(null)
+        setFileState(previous => ({ ...previous, phase: previous.data ? 'ready' : 'idle', error: null }))
+        setStructureState(previous => ({ ...previous, phase: previous.data ? 'ready' : 'idle', error: null }))
+        canPersist.current = true
+        setRecentProjects(rememberProject(projectRef.current.root))
+        setHomeVisible(!fileRef.current)
+        return projectRef.current
+      }
+    }
     const seq = ++projectLoadSeq.current
     resetWorkspace()
+    projectRef.current = null
     setProjectState(previous => loadResource(previous, true))
+    setHomeVisible(true)
     setGlobalError('')
     try {
       const value = await postJSON<unknown>('/api/projects/open', { path })
-      if (seq !== projectLoadSeq.current) return
+      if (seq !== projectLoadSeq.current) return null
       const session = normalizeProject(value, path)
       projectRef.current = session
       setProjectState(previous => resolveResource(previous, session))
       setHomeVisible(true)
+      setRecentProjects(rememberProject(session.root))
+      if (!restoring) canPersist.current = true
       setSideTab('files')
-      setSidebarOpen(viewport !== 'wide')
+      setSidebarOpen(!restoring && viewport !== 'wide')
+      return session
     } catch (error) {
-      if (seq !== projectLoadSeq.current) return
+      if (seq !== projectLoadSeq.current) return null
       const detail = messageOf(error)
       setProjectState(previous => rejectResource(previous, detail))
       setGlobalError(detail)
@@ -585,16 +676,33 @@ export default function App() {
   // ---------- 打开文件：失败保留上一份成功内容 ----------
   const openFile = useCallback(async (
     relativePath: string,
-    options: { reveal?: LineRange; recordHistory?: boolean } = {},
+    options: { reveal?: LineRange; recordHistory?: boolean; allowAutoExplain?: boolean; restoring?: boolean } = {},
   ): Promise<boolean> => {
     const currentProject = projectRef.current
-    if (!currentProject) return false
+    if (!currentProject || (restoreInFlight.current && !options.restoring)) return false
     let safePath: string
     try { safePath = safeRelativePath(relativePath) } catch (error) {
       setGlobalError(messageOf(error)); return false
     }
     const seq = ++fileLoadSeq.current
+    const existingTab = tabsRef.current.find(tab => tab.path === safePath)
+    if (!existingTab && tabsRef.current.length >= 24) {
+      setGlobalError('最多同时打开 24 个文件，请先关闭不再阅读的标签。')
+      setLoadingPath(null)
+      return false
+    }
+    captureEditorView()
+    if (fileRef.current?.relative_path === safePath) {
+      if (options.reveal) codeApi.current?.revealRange(options.reveal.start, options.reveal.end)
+      setLoadingPath(null)
+      setFileState(previous => ({ ...previous, phase: 'ready', error: null }))
+      setStructureState(previous => ({ ...previous, phase: 'ready', error: null }))
+      setHomeVisible(false)
+      setSidebarOpen(false)
+      return true
+    }
     cancelExplain('已切换文件')
+    setLoadingPath(safePath)
     setFileState(previous => loadResource(previous))
     setStructureState(previous => loadResource(previous))
     setGlobalError('')
@@ -606,7 +714,11 @@ export default function App() {
       if (seq !== fileLoadSeq.current) return false
       const nextFile: FileInfo = { ...rawFile, relative_path: rawFile.relative_path ?? safePath }
       nextFile.relative_path = safeRelativePath(nextFile.relative_path)
+      if (nextFile.relative_path !== safePath) throw new Error('服务返回的文件路径与请求不一致')
+      captureEditorView()
+      if (!existingTab) updateTabs([...tabsRef.current, { path: safePath }])
       fileRef.current = nextFile
+      codeApi.current = null
       setFileState(previous => resolveResource(previous, nextFile))
       setStructureState(previous => resolveResource(previous, nextStructure))
       setHomeVisible(false)
@@ -622,8 +734,9 @@ export default function App() {
       setExportAfterComplete(false)
       setSelection(null)
       setActiveSeg(null)
-      pendingReveal.current = options.reveal ?? { start: 1, end: 1 }
-      const focusLine = pendingReveal.current.start
+      const savedView = tabsRef.current.find(tab => tab.path === safePath)?.view
+      pendingReveal.current = options.reveal ?? (savedView ? null : { start: 1, end: 1 })
+      const focusLine = options.reveal?.start ?? savedView?.selection.positionLineNumber ?? 1
       const focusSegment = nextStructure.segments.find(meta =>
         focusLine >= meta.start_line && focusLine <= meta.end_line)
         ?? nextStructure.segments[0]
@@ -632,12 +745,15 @@ export default function App() {
         pushHistory({
           id: 'NAV',
           path: nextFile.relative_path,
-          start_line: pendingReveal.current.start,
-          end_line: pendingReveal.current.end,
+          start_line: focusLine,
+          end_line: options.reveal?.end ?? focusLine,
           relation: 'file',
         })
       }
-      if (scopeModeRef.current === 'auto') {
+      const nextJob = idleJob(++explainRequestKeyRef.current)
+      explainJobRef.current = nextJob
+      setExplainJob(nextJob)
+      if (options.allowAutoExplain !== false && !existingTab && scopeModeRef.current === 'auto') {
         // 总览始终先生成；段落按当前可见位置优先，其余保持在同一可抢占队列中。
         const orderedTargets = focusSegment
           ? [focusSegment, ...nextStructure.segments.filter(meta => meta.id !== focusSegment.id)]
@@ -648,6 +764,8 @@ export default function App() {
         })))
       }
       setSidebarOpen(false)
+      setLoadingPath(null)
+      if (existingTab || options.allowAutoExplain === false) setWorkspaceNotice('已恢复阅读位置；解读可按需手动生成。')
       return true
     } catch (error) {
       if (seq !== fileLoadSeq.current) return false
@@ -655,22 +773,100 @@ export default function App() {
       setFileState(previous => rejectResource(previous, detail))
       setStructureState(previous => rejectResource(previous, detail))
       setGlobalError(detail)
+      setLoadingPath(null)
       return false
     }
-  }, [cancelExplain, pushHistory, startExplain])
+  }, [cancelExplain, captureEditorView, pushHistory, startExplain, updateTabs])
+
+  const restoreWorkspace = useCallback(async () => {
+    const saved = restoreCandidate.current
+    if (!saved || restoreInFlight.current) return
+    restoreAttempted.current = true
+    restoreInFlight.current = true
+    setRestoreStatus('restoring')
+    const generation = projectLoadSeq.current + 1
+    try {
+      const session = await openProject(saved.root, true)
+      if (!session || generation !== projectLoadSeq.current) return
+      updateTabs(saved.tabs)
+      const opened = saved.activePath
+        ? await openFile(saved.activePath, { allowAutoExplain: false, recordHistory: false, restoring: true }) : false
+      if (generation !== projectLoadSeq.current) return
+      setHomeVisible(saved.homeVisible || (!!saved.activePath && !opened))
+      setMobileView(saved.mobileView)
+      viewFlags.current = { homeVisible: saved.homeVisible || (!!saved.activePath && !opened), mobileView: saved.mobileView }
+      setSidebarOpen(false)
+      setWorkspaceNotice(saved.activePath && !opened
+        ? '项目已恢复，原文件暂时无法打开。可从标签重试，或选择其他文件。'
+        : '已恢复上次工作区；未自动启动解读。')
+      canPersist.current = true
+      setRestoreStatus('idle')
+    } catch (error) {
+      if (generation !== projectLoadSeq.current) return
+      setRestoreStatus('error')
+      setWorkspaceNotice(`无法恢复上次工作区：${messageOf(error)}`)
+    } finally {
+      if (generation === projectLoadSeq.current) {
+        restoreInFlight.current = false
+        schedulePersist()
+      }
+    }
+  }, [openProject, openFile, schedulePersist, updateTabs])
 
   useEffect(() => {
-    if (!fileInfo || !pendingReveal.current) return
-    const range = pendingReveal.current
-    const frame = window.requestAnimationFrame(() => {
-      if (!codeApi.current) return
-      codeApi.current.revealRange(range.start, range.end)
-      pendingReveal.current = null
-    })
-    return () => window.cancelAnimationFrame(frame)
-  }, [fileInfo?.relative_path])
+    // A live app service is sufficient; model readiness is deliberately irrelevant.
+    if (health && restoreCandidate.current && !restoreAttempted.current) void restoreWorkspace()
+  }, [health, restoreWorkspace])
+
+  const skipRestore = () => {
+    restoreAttempted.current = true
+    restoreCandidate.current = null
+    clearWorkspace()
+    canPersist.current = true
+    setRestoreStatus('idle')
+    setWorkspaceNotice('')
+    setGlobalError('')
+  }
+
+  const closeTab = useCallback((path: string) => {
+    if (restoreInFlight.current) return
+    captureEditorView()
+    const previous = tabsRef.current
+    const index = previous.findIndex(tab => tab.path === path)
+    if (index < 0) return
+    const remaining = previous.filter(tab => tab.path !== path)
+    updateTabs(remaining)
+    if (loadingPathRef.current === path) {
+      fileLoadSeq.current++
+      setLoadingPath(null)
+      setFileState(previous => ({ ...previous, phase: previous.data ? 'ready' : 'idle', error: null }))
+      setStructureState(previous => ({ ...previous, phase: previous.data ? 'ready' : 'idle', error: null }))
+    }
+    if (fileRef.current?.relative_path !== path) return
+    fileLoadSeq.current++
+    cancelExplain('已关闭文件')
+    fileRef.current = null
+    codeApi.current = null
+    pendingReveal.current = null
+    setFileState(idleResource())
+    setStructureState(idleResource())
+    setSelection(null)
+    setActiveSeg(null)
+    setLoadingPath(null)
+    setTraceOpen(false)
+    const neighbor = remaining[Math.min(index, remaining.length - 1)]
+    if (neighbor) {
+      void openFile(neighbor.path, { allowAutoExplain: false }).then(opened => {
+        if (!opened && !fileRef.current) setHomeVisible(true)
+      })
+    } else {
+      setHomeVisible(true)
+      setWorkspaceNotice('')
+    }
+  }, [cancelExplain, captureEditorView, openFile, updateTabs])
 
   const openEvidence = useCallback(async (evidence: Evidence, recordHistory = true) => {
+    if (restoreInFlight.current) return
     let path: string
     try { path = safeRelativePath(evidence.path) } catch (error) {
       setGlobalError(messageOf(error)); return
@@ -844,7 +1040,9 @@ export default function App() {
       <TopBar
         health={health}
         projectRoot={project?.root ?? ''}
-        onOpenProject={openProject}
+        recentProjects={recentProjects}
+        loading={projectState.phase === 'loading' || restoreStatus === 'restoring'}
+        onOpenProject={async path => { await openProject(path) }}
         onRefreshHealth={refreshHealth}
       />
 
@@ -858,6 +1056,15 @@ export default function App() {
         {fileState.phase === 'loading' ? '正在打开文件' : ''}
         {explainJob.message}
       </div>
+
+      {(restoreStatus !== 'idle' || workspaceNotice) && <div className="workspace-notice" role="status">
+        <StudioIcon name="files" />
+        <span>{restoreStatus === 'pending' ? '等待本地服务连接，随后恢复上次工作区。'
+          : restoreStatus === 'restoring' ? '正在恢复项目、标签和阅读位置…' : workspaceNotice}</span>
+        {restoreStatus === 'error' && <button className="btn-sm" onClick={() => void restoreWorkspace()}>重试恢复</button>}
+        {(restoreStatus === 'pending' || restoreStatus === 'error') && <button className="btn-sm" onClick={skipRestore}>跳过恢复</button>}
+        {restoreStatus === 'idle' && <button className="icon-btn" aria-label="关闭工作区提示" onClick={() => setWorkspaceNotice('')}>×</button>}
+      </div>}
 
       <div className={`workspace-toolbar${homeVisible ? ' is-home' : ''}`}>
         <button className="btn-sm nav-toggle"
@@ -942,6 +1149,14 @@ export default function App() {
         )}
       </div>
 
+      {project && tabs.length > 0 && <FileTabs tabs={tabs} activePath={homeVisible ? null : fileInfo?.relative_path ?? null}
+        loadingPath={loadingPath} onClose={closeTab} onSelect={path => {
+          if (restoreInFlight.current) return
+          setWorkspaceMode('split')
+          setMobileView('code')
+          void openFile(path, { allowAutoExplain: false })
+        }} />}
+
       <div className={`main mode-${homeVisible ? 'split' : workspaceMode}${sidebarOpen ? ' sidebar-open' : ''}${sidebarCollapsed ? ' sidebar-collapsed' : ''}${!fileInfo || homeVisible ? ' no-file' : ''}`}>
         {sidebarOpen && viewport !== 'wide' && (
           <button className="sidebar-backdrop" onClick={() => setSidebarOpen(false)}
@@ -974,6 +1189,7 @@ export default function App() {
                     currentFile={fileInfo?.relative_path ?? null}
                     onOpenFile={path => {
                       setWorkspaceMode('split')
+                      setMobileView('code')
                       void openFile(path)
                     }} />
                 : <div className="studio-empty-tree"><StudioIcon name="files" /><strong>等待打开项目</strong><p>连接你的代码目录，<br />从全局到细节，开始探索。</p><button className="btn-sm" onClick={() => document.querySelector<HTMLInputElement>('#project-path-input')?.focus()}>打开项目 <span>↗</span></button></div>
@@ -991,11 +1207,15 @@ export default function App() {
           aria-label="源代码">
           {fileInfo && (
             <div className="editor-workspace" style={homeVisible ? { display: 'none' } : undefined}>
-              <div className="editor-heading"><span className="editor-file"><StudioIcon name="code" />{fileInfo.name}<i /></span><span className="editor-readonly">只读</span></div>
+              <div className="editor-heading"><span className="editor-file-path">{fileInfo.relative_path}</span><span className="editor-readonly">只读</span></div>
               <div className="editor-surface">
               <Suspense fallback={<div className="pane-loading" role="status">正在加载代码查看器…</div>}>
                 <CodePane
+                  key={`${project?.project_id}:${fileInfo.relative_path}`}
+                  projectId={project?.project_id ?? ''}
                   fileInfo={fileInfo}
+                  initialView={tabsRef.current.find(tab => tab.path === fileInfo.relative_path)?.view}
+                  onViewChange={view => saveEditorView(fileInfo.relative_path, view)}
                   activeRange={activeRange}
                   onLineClick={handleEditorLineClick}
                   onSelection={setSelection}
@@ -1037,7 +1257,9 @@ export default function App() {
             </div>
           )}
           {(!fileInfo || homeVisible) && (
-            <WelcomeStudio project={project} loading={projectState.phase === 'loading'}
+            <WelcomeStudio project={project} loading={projectState.phase === 'loading' || restoreStatus === 'restoring'}
+              recentProjects={recentProjects}
+              onOpenRecent={path => { void openProject(path).catch(() => undefined) }}
               onOpenProject={() => document.querySelector<HTMLInputElement>('#project-path-input')?.focus()}
               onOpenFile={() => setQuickOpen({ open: true, mode: 'file' })}
               onBriefing={() => changeWorkspaceMode('briefing')}

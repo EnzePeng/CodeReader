@@ -1,10 +1,13 @@
 import { useRef, useState } from 'react'
 import { ProjectSession } from '../types'
+import RecentProjects from './RecentProjects'
 import './WelcomeStudio.css'
 
 interface Props {
   project: ProjectSession | null
   loading: boolean
+  recentProjects: { path: string; openedAt?: number }[]
+  onOpenRecent: (path: string) => void
   onOpenProject: () => void
   onOpenFile: () => void
   onBriefing: () => void
@@ -98,7 +101,7 @@ function Constellation() {
   )
 }
 
-export default function WelcomeStudio({ project, loading, onOpenProject, onOpenFile, onBriefing, onDiagnose }: Props) {
+export default function WelcomeStudio({ project, loading, recentProjects, onOpenRecent, onOpenProject, onOpenFile, onBriefing, onDiagnose }: Props) {
   const [fileIndex, setFileIndex] = useState(0)
   const [activeSegment, setActiveSegment] = useState(1)
   const previewRef = useRef<HTMLElement>(null)
@@ -138,6 +141,8 @@ export default function WelcomeStudio({ project, loading, onOpenProject, onOpenF
           </div>
           <Constellation />
         </section>
+
+        <RecentProjects recentProjects={recentProjects} loading={loading} onOpenRecent={onOpenRecent} />
 
         <div className="ws-content-grid">
           <section className="ws-preview" ref={previewRef} aria-labelledby="ws-preview-title">

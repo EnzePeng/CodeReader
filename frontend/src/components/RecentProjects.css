@@ -1,0 +1,33 @@
+.ws-recents { min-width: 0; padding: 2px 0 25px; }
+.ws-recents-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+.ws-recents-heading h2 { margin-top: 7px; color: #e1e9d9; font-size: 18px; font-weight: 500; letter-spacing: -.035em; }
+.ws-recents-caption { color: var(--ws-muted); font-size: 10px; line-height: 1.6; white-space: nowrap; }
+.ws-recent-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.ws-recent-card { display: flex; align-items: flex-start; min-width: 0; gap: 11px; padding: 15px 13px; border: 1px solid var(--ws-border); border-radius: 9px; background: linear-gradient(120deg, #1a2117, #141a12); text-align: left; cursor: pointer; transition: border-color .18s, background .18s; }
+.ws-recent-icon { display: grid; place-items: center; flex: 0 0 30px; height: 30px; border: 1px solid #37432f; border-radius: 7px; color: #b3ce9e; background: #25301f; }
+.ws-recent-icon svg { width: 17px; height: 17px; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
+.ws-recent-copy { display: block; flex: 1; min-width: 0; }
+.ws-recent-copy > strong { display: block; margin-top: 1px; overflow: hidden; color: #dce6d3; font-size: 12px; font-weight: 500; line-height: 1.5; text-overflow: ellipsis; white-space: nowrap; }
+.ws-recent-path { display: block; margin-top: 5px; overflow: hidden; color: #94a38b; font: 10px/1.5 var(--font-mono, monospace); text-overflow: ellipsis; white-space: nowrap; }
+.ws-recent-meta { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; margin-top: 16px; color: #8d9d85; font-size: 9px; line-height: 1.5; }
+.ws-recent-action { color: #b1c99d; white-space: nowrap; }
+.ws-recent-card:hover:not(:disabled) { border-color: #718a56; background: #202a1b; }
+.ws-recent-card:hover:not(:disabled) .ws-recent-action { color: var(--ws-accent); }
+.ws-recent-card:disabled { opacity: .5; cursor: wait; }
+.ws-recents-empty { display: flex; align-items: center; gap: 13px; padding: 17px 18px; border: 1px dashed #34402d; border-radius: 9px; background: #151b12; }
+.ws-recents-empty > div { min-width: 0; }
+.ws-recents-empty strong { color: #b9c8ad; font-size: 12px; font-weight: 500; }
+.ws-recents-empty p { margin-top: 5px; color: var(--ws-muted); font-size: 11px; line-height: 1.7; }
+.ws-recents-empty-mark { margin-left: auto; padding-left: 7px; color: #6d865a; font-size: 22px; }
+@container studio-home (max-width: 1100px) {
+  .ws-recent-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container studio-home (max-width: 580px) {
+  .ws-recents { padding-bottom: 17px; }
+  .ws-recents-heading { align-items: flex-start; flex-direction: column; gap: 7px; }
+  .ws-recents-heading h2 { font-size: 16px; }
+  .ws-recent-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .ws-recent-card { gap: 12px; padding: 13px; }
+  .ws-recent-meta { margin-top: 10px; font-size: 10px; }
+  .ws-recents-empty { padding: 15px 13px; }
+}

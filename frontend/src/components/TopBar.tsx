@@ -14,6 +14,8 @@ interface ModelItem { name: string; size_gb: number | null }
 interface Props {
   health: Health | null
   projectRoot: string
+  recentProjects: { path: string; openedAt?: number }[]
+  loading?: boolean
   onOpenProject: (path: string) => Promise<void>
   onRefreshHealth: () => Promise<Health | null>
 }
@@ -105,9 +107,8 @@ function FolderPicker({ onSelect, onClose }: { onSelect: (p: string) => void; on
   )
 }
 
-export default function TopBar({ health, projectRoot, onOpenProject, onRefreshHealth }: Props) {
+export default function TopBar({ health, projectRoot, recentProjects, loading = false, onOpenProject, onRefreshHealth }: Props) {
   const [input, setInput] = useState(projectRoot)
-  const [recents, setRecents] = useState<{ path: string }[]>([])
   const [showPicker, setShowPicker] = useState(false)
   const [err, setErr] = useState('')
   const [models, setModels] = useState<ModelItem[]>([])
@@ -160,26 +161,13 @@ export default function TopBar({ health, projectRoot, onOpenProject, onRefreshHe
   }
 
   useEffect(() => { setInput(projectRoot) }, [projectRoot])
-  useEffect(() => {
-    try {
-      const value = JSON.parse(localStorage.getItem('cr_recent_projects') || '[]')
-      setRecents(Array.isArray(value)
-        ? value.filter(item => item && typeof item.path === 'string').slice(0, 10)
-        : [])
-    } catch { setRecents([]) }
-  }, [])
 
   const tryOpen = async (path: string) => {
     const p = path.trim().replace(/["']/g, '')
-    if (!p) return
+    if (!p || opening || loading) return
     setOpening(true)
     try {
       await onOpenProject(p)
-      setRecents(previous => {
-        const next = [{ path: p }, ...previous.filter(item => item.path !== p)].slice(0, 10)
-        try { localStorage.setItem('cr_recent_projects', JSON.stringify(next)) } catch { /* optional */ }
-        return next
-      })
       setErr('')
     } catch (e) {
       setErr(String((e as Error).message || e))
@@ -224,22 +212,23 @@ export default function TopBar({ health, projectRoot, onOpenProject, onRefreshHe
             placeholder="输入项目路径…"
             onChange={e => setInput(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter') tryOpen(input) }}
-            disabled={opening}
+            disabled={opening || loading}
           />
-          <button className="project-browse" onClick={() => setShowPicker(true)} disabled={opening} aria-label="浏览项目目录" title="浏览项目目录">浏览</button>
+          <button className="project-browse" onClick={() => setShowPicker(true)} disabled={opening || loading} aria-label="浏览项目目录" title="浏览项目目录">浏览</button>
         </div>
-        <button className="btn-primary project-open-button" onClick={() => tryOpen(input)} disabled={opening || !input.trim()}>
-          <span>{opening ? '打开中…' : '打开项目'}</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>
+        <button className="btn-primary project-open-button" onClick={() => tryOpen(input)} disabled={opening || loading || !input.trim()}>
+          <span>{opening || loading ? '打开中…' : '打开项目'}</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </button>
-        {recents.length > 0 && (
+        {recentProjects.length > 0 && (
           <select
             className="recents"
             aria-label="最近打开的项目"
             value=""
+            disabled={opening || loading}
             onChange={e => { if (e.target.value) tryOpen(e.target.value) }}
           >
             <option value="">最近打开</option>
-            {recents.map(r => <option key={r.path} value={r.path}>{r.path}</option>)}
+            {recentProjects.map(r => <option key={r.path} value={r.path}>{r.path}</option>)}
           </select>
         )}
         {err && <span className="topbar-err" role="alert">{err}</span>}

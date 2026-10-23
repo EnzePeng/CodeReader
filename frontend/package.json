@@ -13,7 +13,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "npm run test:state",
-    "test:state": "tsc -p tsconfig.test.json && node ../.test-dist/tests/state.test.js && node ../.test-dist/tests/scope.test.js && node ../.test-dist/tests/storage.test.js"
+    "test:state": "tsc -p tsconfig.test.json && node ../.test-dist/tests/state.test.js && node ../.test-dist/tests/scope.test.js && node ../.test-dist/tests/storage.test.js && node ../.test-dist/tests/workspace.test.js"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",

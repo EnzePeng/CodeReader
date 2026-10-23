@@ -12,8 +12,10 @@
     "src/state.ts",
     "src/scope.ts",
     "src/storage.ts",
+    "src/workspace.ts",
     "tests/state.test.ts",
     "tests/scope.test.ts",
-    "tests/storage.test.ts"
+    "tests/storage.test.ts",
+    "tests/workspace.test.ts"
   ]
 }
