@@ -426,6 +426,36 @@ class ResearchAgent:
             token for token in re.findall(r"[A-Za-z_]\w*", question)
             if token.casefold() not in {"the", "this", "what", "where", "how", "code"}
         ]
+        current_file = str(getattr(self.explorer.context, "current_file", "") or "")
+        has_external = any(
+            item.metadata.get("resolution") == "referenced"
+            and item.path.replace("\\", "/") != current_file.replace("\\", "/")
+            for item in evidence
+        )
+        if not identifiers and not has_external:
+            enclosing_ids: List[int] = []
+            for item in evidence:
+                if item.metadata.get("resolution") != "enclosing":
+                    continue
+                raw_id = item.metadata.get("symbol_id")
+                if isinstance(raw_id, int) and raw_id > 0 and raw_id not in enclosing_ids:
+                    enclosing_ids.append(raw_id)
+            if enclosing_ids:
+                return {
+                    "sufficient": False,
+                    "reason": "selection-callees",
+                    "calls": [
+                        {
+                            "tool": "trace_calls",
+                            "arguments": {
+                                "symbol_id": symbol_id,
+                                "direction": "callees",
+                                "depth": 1,
+                            },
+                        }
+                        for symbol_id in enclosing_ids[:int(self.settings.max_parallel_reads)]
+                    ],
+                }
         if identifiers:
             return {
                 "sufficient": False,

@@ -30,7 +30,7 @@ from .config import (
     resolve_path,
     update_config_file,
 )
-from .context_broker import ContextBroker
+from .context_broker import ContextBroker, select_synthesis_evidence
 from .context_packer import ContextPacker
 from .conversation import ConversationStore
 from .diagnosis import diagnostic_context, diagnostic_contract_note, reviewed_diagnosis
@@ -1053,6 +1053,17 @@ async def explain(request: Request, body: ExplainRequest) -> StreamingResponse:
                 "## Repository Map（仅用于导航，不可单独支撑行为断言）\n"
                 + shared_context.repository_map
             )
+            segment_refs = await asyncio.get_running_loop().run_in_executor(
+                None,
+                lambda: {
+                    segment["id"]: broker.referenced_evidence(
+                        relative_path,
+                        int(segment["start_line"]),
+                        int(segment["end_line"]),
+                    )
+                    for segment in segments
+                },
+            )
 
             def segment_evidence(segment: Dict[str, Any]) -> List[Any]:
                 identifiers = set(re.findall(r"[A-Za-z_]\w*", segment["code"]))
@@ -1068,7 +1079,18 @@ async def explain(request: Request, body: ExplainRequest) -> StreamingResponse:
                         relevant.append(item)
                     elif item.relation in {"definition", "caller", "callee"}:
                         fallback.append(item)
-                return (relevant + fallback)[:18]
+                referenced, _notes = segment_refs.get(segment["id"], ([], []))
+                # Referenced bodies come first so the per-segment cap cannot drop
+                # the other file's class in favor of a loose name match.
+                merged: List[Any] = []
+                seen = set()
+                for item in list(referenced) + relevant + fallback:
+                    key = (item.path, item.start_line, item.end_line, item.relation, item.symbol)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    merged.append(item)
+                return merged[:18]
 
             # 2. 文件总览
             overview_ctx = repository_map
@@ -1149,7 +1171,15 @@ async def explain(request: Request, body: ExplainRequest) -> StreamingResponse:
                         "reason": "client_disconnected"})
                     return
                 mode = seg_modes[s["id"]]
-                proj_ctx = repository_map
+                _referenced, ref_notes = segment_refs.get(s["id"], ([], []))
+                ref_note = ""
+                if ref_notes:
+                    ref_note = (
+                        "## 本段引用的其他文件实现\n"
+                        "解读本段时必须依据这些实现，不能只根据本文件里的调用点猜测。\n"
+                        + "\n".join(f"- {note}" for note in ref_notes[:8])
+                    )
+                proj_ctx = _join_context(repository_map, ref_note)
                 base_msgs = explainer.build_segment_messages(
                     display_name, overview_text or "", imports_summary, s, language,
                     project_context=proj_ctx, mode=mode)
@@ -1469,6 +1499,14 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
                     + "\n目标函数的直接返回值和实现只能从这些精确目标 Evidence 判断；"
                     "其他 Evidence 仅用于调用者或依赖上下文，不得混为目标结果。"
                 )
+            dependency_note = ""
+            if context.dependency_notes and body.mode != "debug":
+                dependency_note = (
+                    "## 选区引用的其他文件实现\n"
+                    "解释选中代码时，这些实现和对应 Evidence 是事实来源；"
+                    "不能只根据调用点猜测类或函数的行为。\n"
+                    + "\n".join(f"- {note}" for note in context.dependency_notes)
+                )
             checkpoint = conversation.checkpoint
             generation_history = [] if context.direct_target else prior_history
             navigation_context = _join_context(
@@ -1476,6 +1514,7 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
                 context.repository_map,
                 ("## 会话 checkpoint\n" + checkpoint) if checkpoint else "",
                 target_note,
+                dependency_note,
                 coverage_note,
             )
             base_msgs = explainer.build_chat_messages(
@@ -1507,6 +1546,7 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
                 navigation_context = _join_context(
                     "\n".join(item for item in warnings if item.startswith("必需源码检查：")),
                     target_note,
+                    dependency_note,
                     coverage_note,
                 )
                 generation_history = generation_history[-4:]
@@ -1518,22 +1558,7 @@ async def chat(request: Request, body: ChatRequest) -> StreamingResponse:
 
             yield stream_sse(sequence, "status", {
                 "state": "reading", "message": "正在校验并装入源码 Evidence"})
-            synthesis_evidence = evidence
-            if context.direct_target and target_symbol_ids:
-                target_symbols = {
-                    item.symbol for item in evidence
-                    if item.metadata.get("symbol_id") in target_symbol_ids and item.symbol
-                }
-                focused = [
-                    item for item in evidence
-                    if item.metadata.get("symbol_id") in target_symbol_ids
-                    or (
-                        item.relation == "callee"
-                        and item.metadata.get("graph_origin") in target_symbols
-                    )
-                ]
-                if focused:
-                    synthesis_evidence = focused
+            synthesis_evidence = select_synthesis_evidence(context, evidence)
             packed, labelled, evidence_prompt = await _pack_evidence(
                 synthesis_evidence, base_msgs, int(cfg["chat_max_tokens"]), catalog)
             if packed.warning:

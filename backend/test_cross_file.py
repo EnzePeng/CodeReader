@@ -32,6 +32,12 @@ class CrossFileSemanticIndexTests(unittest.TestCase):
             "    unknown.work()\n",
             encoding="utf-8",
         )
+        (self.root / "chain.py").write_text(
+            "from z import Repo\n\n"
+            "def run():\n"
+            "    return Repo().work()\n",
+            encoding="utf-8",
+        )
         (self.root / "inheritance.py").write_text(
             "class Base:\n"
             "    def work(self):\n        return 1\n\n"
@@ -85,6 +91,8 @@ class CrossFileSemanticIndexTests(unittest.TestCase):
     def test_instances_self_super_inheritance_and_nested_scope(self) -> None:
         repo_work = self._target("consumer.py", 8, "work")
         self.assertEqual((repo_work["path"], repo_work["qualified_name"]), ("z.py", "Repo.work"))
+        chained = self._target("chain.py", 4, "work")
+        self.assertEqual((chained["path"], chained["qualified_name"]), ("z.py", "Repo.work"))
         for line in (7, 9, 15):
             target = self._target("inheritance.py", line, "work")
             self.assertEqual(target["qualified_name"], "Base.work")

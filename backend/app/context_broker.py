@@ -47,6 +47,7 @@ class ContextResult:
     index_revision: int = 0
     direct_target: bool = False
     multi_hop: bool = False
+    dependency_notes: List[str] = field(default_factory=list)
 
 
 class ContextBroker:
@@ -142,6 +143,7 @@ class ContextBroker:
         resolution_priority = {
             "exact": 4,
             "enclosing": 4,
+            "referenced": 3,
             "ambiguous_candidate": 3,
             "anchor": 2,
         }
@@ -165,6 +167,13 @@ class ContextBroker:
                     # Resolution confidence dominates retrieval score. In
                     # particular, a fresh exact definition must replace a
                     # same-span conversation anchor after a source update.
+                    # Keep a span-specific focus line so a long class is not
+                    # windowed around an unrelated file's selection.
+                    focus = existing.metadata.get("focus_line")
+                    if isinstance(focus, int) and not isinstance(item.metadata.get("focus_line"), int):
+                        merged = dict(item.metadata)
+                        merged["focus_line"] = focus
+                        item = replace(item, metadata=merged)
                     result[previous] = item
         return result
 
@@ -215,6 +224,7 @@ class ContextBroker:
         warnings = [f"部分 Python 文件解析失败：{path}: {message}"
                     for path, message in status.parse_errors.items()]
         evidence: List[Evidence] = []
+        dependency_notes: List[str] = []
         focus_line: Optional[int] = None
         if selection is not None:
             start, end = selection
@@ -227,6 +237,8 @@ class ContextBroker:
                 item = self._from_symbol(enclosing[0], score=1.09, resolution="enclosing")
                 if item is not None:
                     evidence.append(item)
+            referenced, dependency_notes = self.referenced_evidence(current_file, start, end)
+            evidence.extend(referenced)
         else:
             record = self.index.file_record(self.root, current_file)
             if record is not None and int(record.get("line_count") or 0) > 0:
@@ -263,7 +275,32 @@ class ContextBroker:
         exact_ids: List[int] = []
         resolved_paths = {current_file}
         ambiguous_identifiers: List[str] = []
+        span_ids: Dict[str, List[int]] = {}
+        for item in evidence:
+            symbol_id = item.metadata.get("symbol_id")
+            if item.metadata.get("resolution") != "referenced":
+                continue
+            resolved_paths.add(item.path)
+            if item.symbol and isinstance(symbol_id, int):
+                bucket = span_ids.setdefault(item.symbol.casefold(), [])
+                if symbol_id not in bucket:
+                    bucket.append(symbol_id)
+        caller_focus = bool(_CALLER_FOCUS_TERMS.search(question))
         for identifier in identifiers:
+            pinned = span_ids.get(identifier.casefold(), [])
+            # The selected lines already resolved this name. Do not replace that
+            # edge with every same-named symbol in the project.
+            if len(pinned) == 1 and not caller_focus:
+                exact_ids.append(pinned[0])
+                for item in list(evidence):
+                    if item.metadata.get("symbol_id") != pinned[0]:
+                        continue
+                    resolved_paths.add(item.path)
+                    if item.metadata.get("resolution") == "referenced":
+                        promoted = dict(item.metadata)
+                        promoted["resolution"] = "exact"
+                        evidence.append(replace(item, score=max(item.score, 1.08), metadata=promoted))
+                continue
             rows = self.index.resolve_symbol_rows(
                 self.root, path=current_file, expression=identifier, limit=8
             )
@@ -302,8 +339,19 @@ class ContextBroker:
         evidence.extend(retrieved)
         validated = [item for item in self._dedupe(evidence) if item.validate(self.root)]
         compacted: List[Evidence] = []
+        current_key = current_file.replace("\\", "/")
         for item in validated:
-            compacted.extend(self._split_long(item, focus_line))
+            raw_focus = item.metadata.get("focus_line")
+            item_focus: Optional[int]
+            if isinstance(raw_focus, int):
+                item_focus = raw_focus
+            elif item.path.replace("\\", "/") == current_key:
+                item_focus = focus_line
+            else:
+                # A line number from the file the user is reading is not a
+                # position inside some other file's class.
+                item_focus = None
+            compacted.extend(self._split_long(item, item_focus))
 
         needs_implementation = bool(_IMPLEMENTATION_TERMS.search(question))
         needs_relations = bool(_RELATION_TERMS.search(question))
@@ -339,7 +387,74 @@ class ContextBroker:
                 exact_ids and not caller_focus and not needs_multi_hop and not ambiguous
             ),
             multi_hop=needs_multi_hop,
+            dependency_notes=dependency_notes[:12],
         )
 
+    def referenced_evidence(
+        self,
+        path: str,
+        start: int,
+        end: int,
+    ) -> Tuple[List[Evidence], List[str]]:
+        """Load implementations the selected lines actually reference."""
+        payload = self.index.span_reference_rows(self.root, path, start, end)
+        scores = {0: 1.07, 1: 1.06, 2: 1.065, 3: 1.04, 4: 1.02}
+        evidence: List[Evidence] = []
+        for row in payload.get("symbols") or []:
+            priority = int(row.get("priority") or 1)
+            item = self._from_symbol(
+                row, score=scores.get(priority, 1.05), resolution="referenced")
+            if item is None:
+                continue
+            metadata = dict(item.metadata)
+            metadata["focus_line"] = int(row.get("focus_line") or item.start_line)
+            metadata["reference_kind"] = str(row.get("reference_kind") or "")
+            metadata["referenced_from"] = f"{path}:{start}-{end}"
+            evidence.append(replace(item, metadata=metadata))
+        notes: List[str] = []
+        current = path.replace("\\", "/")
+        for item in evidence:
+            if item.path.replace("\\", "/") == current:
+                continue
+            label = f" {item.symbol}" if item.symbol else ""
+            notes.append(
+                f"{item.path}:{item.start_line}-{item.end_line}{label} 是选区引用的实现"
+            )
+        for item in payload.get("ambiguous") or []:
+            expr = str(item.get("expr") or item.get("name") or "")
+            notes.append(
+                f"选区第 {item.get('line')} 行 `{expr}` 无法唯一确定实现，不要臆造其类或方法体"
+            )
+        return evidence, notes[:12]
 
-__all__ = ["ContextBroker", "ContextResult"]
+
+def select_synthesis_evidence(
+    context: ContextResult,
+    evidence: Sequence[Evidence],
+) -> List[Evidence]:
+    """Keep the named target plus the implementations that target actually uses.
+
+    A direct question used to drop every span except the named symbol. That also
+    dropped the class or function the selected code was calling.
+    """
+    target_ids = set(context.target_symbol_ids)
+    if not context.direct_target or not target_ids:
+        return list(evidence)
+    target_symbols = {
+        item.symbol for item in evidence
+        if item.metadata.get("symbol_id") in target_ids and item.symbol
+    }
+    focused = [
+        item for item in evidence
+        if item.metadata.get("symbol_id") in target_ids
+        or item.metadata.get("selection")
+        or item.metadata.get("resolution") == "referenced"
+        or (
+            item.relation == "callee"
+            and item.metadata.get("graph_origin") in target_symbols
+        )
+    ]
+    return focused or list(evidence)
+
+
+__all__ = ["ContextBroker", "ContextResult", "select_synthesis_evidence"]

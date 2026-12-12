@@ -143,6 +143,134 @@ class ContextBrokerAndConversationTests(unittest.TestCase):
         self.assertTrue(created)
         self.assertNotEqual(other.conversation_id, conversation.conversation_id)
 
+    def _write_order_example(self, checkout: str) -> None:
+        (self.root / "models.py").write_text(
+            "class Order:\n"
+            "    def __init__(self, cart):\n"
+            "        self.cart = cart\n\n"
+            "    def place(self):\n"
+            "        return 'ORDER_TOTAL'\n",
+            encoding="utf-8",
+        )
+        (self.root / "checkout.py").write_text(checkout, encoding="utf-8")
+        self.index.index_project(self.root)
+
+    def test_selection_question_loads_class_defined_in_another_file(self) -> None:
+        self._write_order_example(
+            "from models import Order\n\n"
+            "def checkout(cart):\n"
+            "    service = Order(cart)\n"
+            "    return service.place()\n"
+        )
+        result = self.broker.collect(
+            "解释一下这段代码在做什么", "checkout.py", selection=(5, 5))
+        bodies = [item.content for item in result.evidence if item.path == "models.py"]
+        self.assertTrue(bodies, result.evidence)
+        self.assertTrue(any("class Order" in body for body in bodies))
+        self.assertTrue(any("ORDER_TOTAL" in body for body in bodies))
+        self.assertTrue(any("models.py" in note for note in result.dependency_notes))
+        self.assertTrue(result.sufficient)
+        self.assertFalse(result.direct_target)
+
+    def test_called_method_is_loaded_when_only_the_return_line_is_selected(self) -> None:
+        self._write_order_example(
+            "from models import Order\n\n"
+            "def checkout(cart):\n"
+            "    return Order(cart).place()\n"
+        )
+        result = self.broker.collect(
+            "解释一下这段代码在做什么", "checkout.py", selection=(4, 4))
+        self.assertTrue(any(
+            item.path == "models.py" and "ORDER_TOTAL" in item.content
+            for item in result.evidence
+        ))
+
+    def test_attribute_read_loads_the_class_even_without_a_call(self) -> None:
+        self._write_order_example(
+            "from models import Order\n\n"
+            "def checkout(order: Order) -> str:\n"
+            "    return order.cart\n"
+        )
+        result = self.broker.collect(
+            "checkout 这个函数怎么实现", "checkout.py", selection=(4, 4))
+        from app.context_broker import select_synthesis_evidence
+        focused = select_synthesis_evidence(result, result.evidence)
+        self.assertTrue(result.direct_target)
+        self.assertTrue(any(
+            item.path == "models.py" and "class Order" in item.content
+            for item in focused
+        ), [f"{item.path}:{item.symbol}:{item.metadata.get('resolution')}" for item in focused])
+
+    def test_ambiguous_call_does_not_invent_another_files_class(self) -> None:
+        (self.root / "left.py").write_text(
+            "class Left:\n    def work(self):\n        return 'LEFT_WORK'\n",
+            encoding="utf-8",
+        )
+        (self.root / "right.py").write_text(
+            "class Right:\n    def work(self):\n        return 'RIGHT_WORK'\n",
+            encoding="utf-8",
+        )
+        (self.root / "checkout.py").write_text(
+            "def checkout(unknown):\n    return unknown.work()\n",
+            encoding="utf-8",
+        )
+        self.index.index_project(self.root)
+        result = self.broker.collect(
+            "解释一下这段代码在做什么", "checkout.py", selection=(2, 2))
+        joined = "\n".join(item.content for item in result.evidence)
+        self.assertNotIn("LEFT_WORK", joined)
+        self.assertNotIn("RIGHT_WORK", joined)
+        self.assertTrue(any("无法唯一确定" in note for note in result.dependency_notes))
+
+    def test_long_referenced_class_keeps_the_called_method(self) -> None:
+        padding = "\n".join(f"    slot_{index} = {index}" for index in range(220))
+        (self.root / "models.py").write_text(
+            "class Order:\n"
+            "    def __init__(self, cart):\n"
+            "        self.cart = cart\n"
+            f"{padding}\n"
+            "    def place(self):\n"
+            "        return 'PLACE_MARKER'\n",
+            encoding="utf-8",
+        )
+        (self.root / "checkout.py").write_text(
+            "from models import Order\n\n"
+            "def checkout(cart):\n"
+            "    service = Order(cart)\n"
+            "    return service.place()\n",
+            encoding="utf-8",
+        )
+        self.index.index_project(self.root)
+        result = self.broker.collect(
+            "解释一下这段代码在做什么", "checkout.py", selection=(5, 5))
+        self.assertTrue(any(
+            "PLACE_MARKER" in item.content for item in result.evidence
+            if item.path == "models.py"
+        ))
+        self.assertTrue(any(item.symbol == "Order" for item in result.evidence))
+
+    def test_recovery_traces_enclosing_symbol_when_the_question_names_nothing(self) -> None:
+        from types import SimpleNamespace
+
+        from app.research_agent import ResearchAgent
+
+        agent = ResearchAgent.__new__(ResearchAgent)
+        agent.explorer = SimpleNamespace(
+            context=SimpleNamespace(current_file="checkout.py"))
+        agent.settings = SimpleNamespace(max_parallel_reads=3)
+        evidence = [Evidence(
+            path="checkout.py", start_line=3, end_line=5,
+            content="def checkout(cart):\n    return 1",
+            source_hash="a" * 64, language="python", relation="definition",
+            symbol="checkout", score=1.0,
+            metadata={"resolution": "enclosing", "symbol_id": 7},
+        )]
+        decision = agent._deterministic_recovery("解释一下这段代码在做什么", evidence)
+        self.assertFalse(decision["sufficient"])
+        self.assertEqual(decision["calls"][0]["tool"], "trace_calls")
+        self.assertEqual(decision["calls"][0]["arguments"]["symbol_id"], 7)
+        self.assertEqual(decision["calls"][0]["arguments"]["direction"], "callees")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,6 +10,7 @@ import ast
 import fnmatch
 import hashlib
 import json
+import keyword
 import os
 import re
 import sqlite3
@@ -243,6 +244,7 @@ class _PythonVisitor(ast.NodeVisitor):
         self.symbol_positions: Dict[str, int] = {}
         self.calls: List[Dict[str, Any]] = []
         self.imports: List[Dict[str, Any]] = []
+        self.typed_names: List[Dict[str, Any]] = []
 
     def _scope_name(self) -> str:
         return ".".join(item[0] for item in self.stack)
@@ -305,10 +307,27 @@ class _PythonVisitor(ast.NodeVisitor):
         if not parts:
             return
         name = ".".join(parts)
+        line = int(getattr(target, "lineno", 0) or 0)
         if len(parts) == 1:
             self.type_scopes[-1][name] = value
+            self.typed_names.append({
+                "scope": self._scope_name(),
+                "name": name,
+                "module": value[0],
+                "type_name": value[1],
+                "line": line,
+                "class_attr": False,
+            })
         elif parts[0] in {"self", "cls"} and self._class_scope():
             self.attribute_types[(self._class_scope(), name)] = value
+            self.typed_names.append({
+                "scope": self._class_scope(),
+                "name": name,
+                "module": value[0],
+                "type_name": value[1],
+                "line": line,
+                "class_attr": True,
+            })
 
     def _add_symbol(self, node: ast.AST, name: str, kind: str) -> str:
         qualified = ".".join([item[0] for item in self.stack] + [name])
@@ -372,6 +391,14 @@ class _PythonVisitor(ast.NodeVisitor):
                 value = self._type_from_expr(argument.annotation)
                 if value is not None:
                     self.type_scopes[-1][argument.arg] = value
+                    self.typed_names.append({
+                        "scope": self._scope_name(),
+                        "name": argument.arg,
+                        "module": value[0],
+                        "type_name": value[1],
+                        "line": int(getattr(argument, "lineno", 0) or 0),
+                        "class_attr": False,
+                    })
         self.generic_visit(node)
         self.type_scopes.pop()
         self.alias_scopes.pop()
@@ -451,40 +478,61 @@ class _PythonVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call) -> None:
+        # Order().place() is a call whose receiver is itself a call. Resolve it
+        # from the constructor's type so the method is not left as an unknown name.
+        chained_type = None
+        if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Call):
+            constructor = node.func.value.func
+            # super().method() keeps the existing super-resolution path.
+            if not (isinstance(constructor, ast.Name) and constructor.id == "super"):
+                chained_type = self._type_from_expr(constructor)
         parts = _call_parts(node.func)
-        if parts:
-            raw_name = parts[-1]
+        if chained_type is not None or parts:
+            if chained_type is not None and isinstance(node.func, ast.Attribute):
+                raw_name = node.func.attr
+            else:
+                raw_name = parts[-1] if parts else ""
             target_name = raw_name
             target_module = self.module_name
             target_qualified = ""
-            root_binding = self._lookup_alias(parts[0])
-            if len(parts) == 1 and root_binding is not None:
-                target_module, imported_name = root_binding
-                target_name = imported_name or raw_name
-            elif len(parts) > 1 and root_binding is not None:
-                bound_module, imported_name = root_binding
-                module_parts = [bound_module]
-                if imported_name:
-                    module_parts.append(imported_name)
-                module_parts.extend(parts[1:-1])
-                target_module = ".".join(part for part in module_parts if part)
-            elif len(parts) == 2 and parts[0] in {"self", "cls", "super"}:
-                class_names = [name for name, kind in self.stack if kind == "class"]
-                if class_names:
-                    prefix = "super:" if parts[0] == "super" else ""
-                    target_qualified = prefix + ".".join(class_names + [raw_name])
-            elif len(parts) > 1:
-                inferred = self._lookup_type(".".join(parts[:-1]))
-                if inferred is not None:
-                    target_module, instance_type = inferred
-                    target_qualified = f"{instance_type}.{raw_name}"
-                else:
-                    # Do not pretend an unknown receiver belongs to this module.
-                    target_module = ""
+            if chained_type is not None:
+                target_module, instance_type = chained_type
+                target_qualified = f"{instance_type}.{raw_name}"
+            else:
+                root_binding = self._lookup_alias(parts[0])
+                if len(parts) == 1 and root_binding is not None:
+                    target_module, imported_name = root_binding
+                    target_name = imported_name or raw_name
+                elif len(parts) > 1 and root_binding is not None:
+                    bound_module, imported_name = root_binding
+                    module_parts = [bound_module]
+                    if imported_name:
+                        module_parts.append(imported_name)
+                    module_parts.extend(parts[1:-1])
+                    target_module = ".".join(part for part in module_parts if part)
+                elif len(parts) == 2 and parts[0] in {"self", "cls", "super"}:
+                    class_names = [name for name, kind in self.stack if kind == "class"]
+                    if class_names:
+                        prefix = "super:" if parts[0] == "super" else ""
+                        target_qualified = prefix + ".".join(class_names + [raw_name])
+                elif len(parts) > 1:
+                    inferred = self._lookup_type(".".join(parts[:-1]))
+                    if inferred is not None:
+                        target_module, instance_type = inferred
+                        target_qualified = f"{instance_type}.{raw_name}"
+                    else:
+                        # Do not pretend an unknown receiver belongs to this module.
+                        target_module = ""
+            callee_expr = ".".join(parts)
+            if chained_type is not None:
+                try:
+                    callee_expr = ast.unparse(node.func)
+                except (TypeError, ValueError):
+                    callee_expr = target_qualified
             self.calls.append({
                 "caller_qualified": self._scope_name(),
                 "callee_name": target_name,
-                "callee_expr": ".".join(parts),
+                "callee_expr": callee_expr,
                 "target_module": target_module,
                 "target_qualified": target_qualified,
                 "receiver": ".".join(parts[:-1]),
@@ -1116,6 +1164,303 @@ class CodeIndex:
                 (project_id,),
             ).fetchall()
             return [f"{row['path']}: {row['parse_error']}" for row in rows]
+
+    def _exported_symbol_rows(
+        self,
+        conn: sqlite3.Connection,
+        project_id: int,
+        module: str,
+        name: str,
+        seen: set,
+    ) -> List[Dict[str, Any]]:
+        """Follow module-level re-exports to the defining top-level symbols."""
+        key = (module.casefold(), name.casefold())
+        if not module or not name or key in seen:
+            return []
+        seen.add(key)
+        rows = conn.execute(
+            """SELECT s.*,f.path,f.module_name,f.language,f.source_hash
+               FROM symbols s JOIN files f ON f.id=s.file_id
+               WHERE f.project_id=? AND f.module_name=? COLLATE NOCASE
+                 AND s.name=? COLLATE NOCASE""",
+            (project_id, module, name),
+        ).fetchall()
+        defined = [
+            dict(row) for row in rows
+            if str(row["qualified_name"]) == str(row["name"])
+        ]
+        if defined:
+            return defined
+        rebound = conn.execute(
+            """SELECT i.module,i.imported_name FROM imports i
+               JOIN files f ON f.id=i.file_id
+               WHERE f.project_id=? AND f.module_name=? COLLATE NOCASE
+                 AND i.local_name=? COLLATE NOCASE AND i.binding_scope='' AND i.is_star=0""",
+            (project_id, module, name),
+        ).fetchall()
+        resolved: List[Dict[str, Any]] = []
+        for binding in rebound:
+            target = str(binding["imported_name"] or name)
+            resolved.extend(self._exported_symbol_rows(
+                conn, project_id, str(binding["module"]), target, seen))
+        return resolved
+
+    def _class_row_for_method(
+        self,
+        conn: sqlite3.Connection,
+        project_id: int,
+        method: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        if str(method.get("kind") or "") != "method":
+            return None
+        parent = str(method.get("qualified_name") or "").rpartition(".")[0]
+        path = str(method.get("path") or "")
+        if not parent or not path:
+            return None
+        row = conn.execute(
+            """SELECT s.*,f.path,f.module_name,f.language,f.source_hash
+               FROM symbols s JOIN files f ON f.id=s.file_id
+               WHERE f.project_id=? AND f.path=? AND s.kind='class' AND s.qualified_name=?
+               LIMIT 1""",
+            (project_id, path, parent),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def span_reference_rows(
+        self,
+        root: Union[str, Path],
+        path: str,
+        start_line: int,
+        end_line: int,
+        limit: int = 12,
+    ) -> Dict[str, Any]:
+        """Project symbols a source span actually uses, plus calls that stay ambiguous.
+
+        Call edges are authoritative. Import names and inferred variable types cover
+        mentions that are not calls, such as annotations and attribute reads. Only
+        resolved edges at confidence >= 0.9 become definitions; a same-named symbol
+        elsewhere in the project is not treated as the implementation.
+        """
+        empty: Dict[str, Any] = {"symbols": [], "ambiguous": []}
+        normalized = path.replace("\\", "/")
+        start_line = int(start_line)
+        end_line = int(end_line)
+        if start_line < 1 or end_line < start_line:
+            return empty
+        project_root = self._root(root)
+        with self._connect() as conn:
+            _, project_id = self._lookup_project(conn, project_root)
+            if project_id is None:
+                return empty
+            file_row = conn.execute(
+                "SELECT * FROM files WHERE project_id=? AND path=?",
+                (project_id, normalized),
+            ).fetchone()
+            if file_row is None or str(file_row["language"]) != "python":
+                return empty
+            call_rows = conn.execute(
+                """SELECT c.callee_name,c.callee_expr,c.start_line AS call_line,
+                          c.resolution_status,c.confidence,c.target_symbol_id,
+                          s.id,s.name,s.qualified_name,s.symbol_key,s.kind,
+                          s.start_line,s.end_line,s.signature,s.doc,s.parent,s.bases,
+                          tf.path,tf.module_name,tf.language,tf.source_hash
+                   FROM calls c
+                   JOIN files f ON f.id=c.file_id
+                   LEFT JOIN symbols s ON s.id=c.target_symbol_id
+                   LEFT JOIN files tf ON tf.id=s.file_id
+                   WHERE f.project_id=? AND f.path=?
+                     AND c.start_line<=? AND c.end_line>=?
+                   ORDER BY c.start_line,c.id""",
+                (project_id, normalized, end_line, start_line),
+            ).fetchall()
+            enclosing = conn.execute(
+                """SELECT s.qualified_name FROM symbols s JOIN files f ON f.id=s.file_id
+                   WHERE f.project_id=? AND f.path=? AND s.start_line<=? AND s.end_line>=?
+                   ORDER BY (s.end_line-s.start_line),s.start_line LIMIT 1""",
+                (project_id, normalized, start_line, start_line),
+            ).fetchone()
+            imports = conn.execute(
+                """SELECT i.* FROM imports i JOIN files f ON f.id=i.file_id
+                   WHERE f.project_id=? AND f.path=? AND i.is_star=0
+                   ORDER BY i.start_line""",
+                (project_id, normalized),
+            ).fetchall()
+            local_names = {
+                str(row["name"]).casefold()
+                for row in conn.execute(
+                    """SELECT s.name FROM symbols s JOIN files f ON f.id=s.file_id
+                       WHERE f.project_id=? AND f.path=?""",
+                    (project_id, normalized),
+                )
+            }
+            module_name = str(file_row["module_name"] or "")
+            chosen: Dict[int, Dict[str, Any]] = {}
+            ambiguous: List[Dict[str, Any]] = []
+            direct_ids: List[int] = []
+
+            def same_file(row: Dict[str, Any]) -> bool:
+                return str(row.get("path") or "").replace("\\", "/") == normalized
+
+            def covers(row: Dict[str, Any]) -> bool:
+                return (same_file(row)
+                        and int(row["start_line"]) <= start_line
+                        and int(row["end_line"]) >= end_line)
+
+            def inside(row: Dict[str, Any]) -> bool:
+                return (same_file(row)
+                        and int(row["start_line"]) >= start_line
+                        and int(row["end_line"]) <= end_line)
+
+            def consider(
+                row: Optional[Dict[str, Any]],
+                priority: int,
+                focus: Optional[int],
+                kind: str,
+            ) -> None:
+                if not row or row.get("id") is None or not row.get("path"):
+                    return
+                if covers(row) or inside(row):
+                    return
+                symbol_id = int(row["id"])
+                current = chosen.get(symbol_id)
+                payload = dict(row)
+                payload["priority"] = priority
+                payload["focus_line"] = int(focus or row["start_line"])
+                payload["reference_kind"] = kind
+                if current is None:
+                    chosen[symbol_id] = payload
+                    return
+                if priority < int(current["priority"]):
+                    current["priority"] = priority
+                    current["reference_kind"] = kind
+                if focus and priority <= int(current["priority"]):
+                    current["focus_line"] = int(focus)
+
+            for call in call_rows:
+                status = str(call["resolution_status"] or "")
+                confidence = float(call["confidence"] or 0)
+                expr = str(call["callee_expr"] or call["callee_name"] or "")
+                call_line = int(call["call_line"])
+                if status == "resolved" and confidence >= 0.9 and call["id"] is not None:
+                    target = dict(call)
+                    consider(target, 0 if str(target.get("path")) != normalized else 4,
+                             int(target["start_line"]), "call")
+                    if int(target["id"]) not in direct_ids:
+                        direct_ids.append(int(target["id"]))
+                    owner = self._class_row_for_method(conn, project_id, target)
+                    if owner is not None:
+                        consider(owner, 2, int(target["start_line"]), "class")
+                elif status == "ambiguous" or (status == "resolved" and confidence < 0.9):
+                    ambiguous.append({"line": call_line, "expr": expr, "name": str(call["callee_name"])})
+
+            source = ""
+            candidate = project_root / normalized
+            try:
+                candidate.resolve().relative_to(project_root)
+                source = _decode(candidate.read_bytes()) or ""
+            except (OSError, RuntimeError, ValueError):
+                source = ""
+            lines = source.splitlines()
+            span_text = "\n".join(lines[start_line - 1:end_line]) if lines else ""
+            used_names: set = set()
+            typed_names: List[Dict[str, Any]] = []
+            if source:
+                try:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", SyntaxWarning)
+                        tree = ast.parse(source)
+                except (SyntaxError, ValueError, MemoryError, RecursionError):
+                    tree = None
+                if tree is not None:
+                    for node in ast.walk(tree):
+                        lineno = getattr(node, "lineno", None)
+                        if (isinstance(node, ast.Name) and isinstance(lineno, int)
+                                and start_line <= lineno <= end_line
+                                and node.id not in keyword.kwlist):
+                            used_names.add(node.id)
+                    visitor = _PythonVisitor(
+                        source, module_name, Path(normalized).name == "__init__.py")
+                    visitor.visit(tree)
+                    typed_names = visitor.typed_names
+                else:
+                    stripped = re.sub(r"\.\s*[A-Za-z_]\w*", "", span_text)
+                    used_names.update(
+                        token for token in re.findall(r"[A-Za-z_]\w*", stripped)
+                        if token not in keyword.kwlist
+                    )
+            enclosing_name = str(enclosing["qualified_name"]) if enclosing else ""
+
+            def scope_visible(binding_scope: str) -> bool:
+                if not binding_scope:
+                    return True
+                return (enclosing_name == binding_scope
+                        or enclosing_name.startswith(binding_scope + "."))
+
+            for binding in imports:
+                local_name = str(binding["local_name"] or "")
+                if local_name not in used_names or local_name.casefold() in local_names:
+                    continue
+                if int(binding["start_line"]) > end_line:
+                    continue
+                if binding["binding_scope"] and not scope_visible(str(binding["binding_scope"])):
+                    continue
+                targets = self._exported_symbol_rows(
+                    conn, project_id, str(binding["module"]),
+                    str(binding["imported_name"] or local_name), set(),
+                )
+                for target in targets[:2]:
+                    consider(target, 1, int(target["start_line"]), "import")
+
+            by_typed_name: Dict[str, List[Dict[str, Any]]] = {}
+            for binding in typed_names:
+                by_typed_name.setdefault(str(binding["name"]), []).append(binding)
+            typed_queries = set(used_names)
+            for binding_name, bindings in by_typed_name.items():
+                if "." in binding_name and re.search(
+                    rf"(?<!\w){re.escape(binding_name)}(?!\w)", span_text
+                ):
+                    typed_queries.add(binding_name)
+            for binding_name in typed_queries:
+                visible = [
+                    item for item in by_typed_name.get(binding_name, [])
+                    if scope_visible(str(item["scope"]))
+                    and (item.get("class_attr") or int(item.get("line") or 0) <= end_line)
+                ]
+                if not visible:
+                    continue
+                visible.sort(key=lambda item: len(str(item["scope"])), reverse=True)
+                best = visible[0]
+                targets = self._exported_symbol_rows(
+                    conn, project_id, str(best["module"]), str(best["type_name"]), set())
+                for target in targets[:1]:
+                    consider(target, 1, int(target["start_line"]), "type")
+
+            if len(chosen) < max(0, limit):
+                for symbol_id in direct_ids:
+                    origin = chosen.get(symbol_id)
+                    if origin is None or str(origin.get("kind") or "") not in {"function", "method"}:
+                        continue
+                    for hop in self.trace_rows(project_root, symbol_id, "callees", limit=4):
+                        if str(hop.get("resolution_status") or "") != "resolved":
+                            continue
+                        if float(hop.get("confidence") or 0) < 0.9:
+                            continue
+                        consider(dict(hop), 3, int(hop["start_line"]), "callee")
+                    if len(chosen) >= limit:
+                        break
+            ordered = sorted(chosen.values(), key=lambda row: (
+                int(row["priority"]), str(row["path"]).casefold(), int(row["start_line"]),
+            ))
+            limited = ordered[:max(0, limit)]
+        unique_ambiguous: List[Dict[str, Any]] = []
+        seen_calls: set = set()
+        for item in ambiguous:
+            key = (item["line"], item["expr"])
+            if key in seen_calls:
+                continue
+            seen_calls.add(key)
+            unique_ambiguous.append(item)
+        return {"symbols": limited, "ambiguous": unique_ambiguous[:8]}
 
     def resolve_symbol_rows(
         self,
